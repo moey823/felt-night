@@ -1,6 +1,7 @@
 import random
 import time
 import unittest
+from unittest.mock import patch
 
 import bot_strategy
 import engine
@@ -17,6 +18,7 @@ def make_context(
     hero_bet=0,
     current_bet=20,
     pot=100,
+    call_pot=None,
     raise_allowed=True,
     folded_seats=(),
     all_in_seats=(),
@@ -44,6 +46,7 @@ def make_context(
         "small_blind": 10,
         "big_blind": 20,
         "pot": pot,
+        "call_pot": pot if call_pot is None else call_pot,
         "current_bet": current_bet,
         "min_raise": 20,
         "raise_allowed": raise_allowed,
@@ -149,6 +152,41 @@ class BotStrategyTests(unittest.TestCase):
         )
         self.assertEqual((action, amount), ("fold", None))
         self.assert_action_bounded(weak_air, action, amount)
+
+    def test_preflop_short_stack_uses_eligible_pot_odds(self):
+        for call_pot, expected in ((50, "call"), (15, "fold")):
+            with self.subTest(call_pot=call_pot):
+                context = make_context(
+                    hole_cards=("7h", "2c"), stack=10, current_bet=80,
+                    opponent_bets={1: 80}, pot=200, call_pot=call_pot,
+                )
+                action = bot_strategy.choose_action(context, engine._rank_seven_fast, random.Random(7))
+                self.assertEqual(action, (expected, None))
+
+    def test_postflop_short_stack_calls_with_equity_and_folds_without_it(self):
+        context = make_context(
+            street="turn", hole_cards=("7h", "2c"), board=("Kd", "9s", "4c", "3h"),
+            stack=10, current_bet=10, opponent_bets={1: 10}, pot=50, raise_allowed=False,
+        )
+        for equity, expected in ((0.22, "call"), (0.08, "fold")):
+            with self.subTest(equity=equity), patch.object(bot_strategy, "_estimate_equity", return_value=equity):
+                action = bot_strategy.choose_action(context, engine._rank_seven_fast, random.Random(1))
+                self.assertEqual(action, (expected, None))
+
+    def test_strong_draw_only_sometimes_raises_heads_up(self):
+        base = dict(
+            street="flop", hole_cards=("Jd", "Td"), board=("Qd", "9d", "2c"),
+            current_bet=20, opponent_bets={1: 20}, pot=100,
+        )
+        cases = [(2, True, 1, ("raise", 70)), (2, True, 2, ("call", None)),
+                 (2, False, 1, ("call", None)), (3, True, 1, ("call", None))]
+        for count, allowed, seed, expected in cases:
+            with self.subTest(count=count, allowed=allowed, seed=seed):
+                context = make_context(**base, player_count=count, raise_allowed=allowed)
+                with patch.object(bot_strategy, "_estimate_equity", return_value=0.55):
+                    action = bot_strategy.choose_action(context, engine._rank_seven_fast, random.Random(seed))
+                self.assertEqual(action, expected)
+                self.assert_action_bounded(context, *action)
 
     def test_board_only_royal_flush_is_not_a_private_monster(self):
         context = make_context(

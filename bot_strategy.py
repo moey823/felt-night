@@ -13,6 +13,7 @@ from typing import Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 # Fixed sampling budget keeps decision cost predictable, even nine-way.
 EQUITY_SAMPLES = 128
+_SHORT_CALL_EQUITY_BUFFER = 0.02  # Allow for noise in the sampled equity.
 
 POSITION_BUTTON = 0
 POSITION_CUTOFF = 1
@@ -27,7 +28,7 @@ _DECK = tuple(rank + suit for rank in _RANKS for suit in _SUITS)
 _STREETS = {"preflop": 0, "flop": 3, "turn": 4, "river": 5}
 _CONTEXT_KEYS = frozenset({
     "street", "hole_cards", "board", "hero_seat", "button_seat", "players",
-    "small_blind", "big_blind", "pot", "current_bet", "min_raise",
+    "small_blind", "big_blind", "pot", "call_pot", "current_bet", "min_raise",
     "raise_allowed",
 })
 _PLAYER_KEYS = frozenset({"seat", "stack", "street_bet", "folded", "all_in"})
@@ -201,11 +202,13 @@ def _validate_context(context: object) -> Dict[str, object]:
         raise ValueError("street bets cannot exceed current_bet")
     if type(context["raise_allowed"]) is not bool:
         raise ValueError("raise_allowed must be boolean")
+    pot = _int(context["pot"], "pot")
     return {
         "street": street, "hole_cards": tuple(hole), "board": tuple(board),
         "hero_seat": hero, "button_seat": button, "players": tuple(players),
         "small_blind": small, "big_blind": context["big_blind"],
-        "pot": _int(context["pot"], "pot"), "current_bet": current,
+        "pot": pot, "call_pot": _int(context["call_pot"], "call_pot", maximum=pot),
+        "current_bet": current,
         "min_raise": _int(context["min_raise"], "min_raise", 1),
         "raise_allowed": context["raise_allowed"],
     }
@@ -245,6 +248,11 @@ def _range_for(position: int, action: str) -> Optional[str]:
 
 def _to_call(ctx: Mapping[str, object]) -> int:
     return max(0, ctx["current_bet"] - _hero(ctx)["street_bet"])
+
+
+def _cheap_all_in_call(ctx: Mapping[str, object]) -> bool:
+    stack = _hero(ctx)["stack"]
+    return stack <= min(ctx["big_blind"], _to_call(ctx)) and ctx["call_pot"] >= 5 * stack
 
 
 def _max_total(ctx: Mapping[str, object]) -> int:
@@ -514,10 +522,13 @@ def _postflop(
     pot = max(1, ctx["pot"])
     equity = _estimate_equity(ctx, rank_hand, rng)
     if to_call:
-        actual_odds = call_cost / float(pot + call_cost)
+        call_pot = ctx["call_pot"]
+        actual_odds = call_cost / float(call_pot + call_cost)
         if _unbeatable_board(ctx["board"], rank_hand):
             return ("call", None) if equity >= actual_odds else ("fold", None)
-        required = max(actual_odds, _fold_threshold(ctx["street"], call_cost / float(pot)))
+        if _cheap_all_in_call(ctx) and equity >= actual_odds + _SHORT_CALL_EQUITY_BUFFER:
+            return "call", None
+        required = max(actual_odds, _fold_threshold(ctx["street"], call_cost / float(max(1, call_pot))))
         if equity < required:
             return "fold", None
 
@@ -560,6 +571,12 @@ def _postflop(
             return "call", None
         action = _aggression(ctx, 0.50, True)
         return action if action else ("call", None)
+    if (not multiway and ctx["raise_allowed"] and to_call * 3 <= ctx["call_pot"]
+            and hand_class in ("ComboDraw", "StrongDraw") and equity >= 0.30
+            and rng.random() < 0.20):
+        action = _aggression(ctx, 0.50, True)
+        if action and action[0] == "raise":
+            return action
     if hand_class in ("TwoPair", "ComboDraw"):
         return "call", None
     if hand_class in ("TPTK", "TopPair"):
@@ -567,7 +584,7 @@ def _postflop(
     if hand_class == "StrongDraw":
         return ("fold", None) if multiway else ("call", None)
     if hand_class == "WeakPair":
-        if call_cost <= pot * 0.12 and equity >= 1.25 * call_cost / float(pot + call_cost):
+        if call_cost <= call_pot * 0.12 and equity >= 1.25 * actual_odds:
             return "call", None
     return "fold", None
 
@@ -582,6 +599,12 @@ def choose_action(
         raise ValueError("rank_hand must be callable")
     ctx = _validate_context(context)
     generator = rng if rng is not None else random.Random()
-    if ctx["street"] == "preflop":
-        return _preflop(ctx, generator)
-    return _postflop(ctx, rank_hand, generator)
+    if ctx["street"] != "preflop":
+        return _postflop(ctx, rank_hand, generator)
+    action = _preflop(ctx, generator)
+    if action[0] == "fold" and _cheap_all_in_call(ctx):
+        stack = _hero(ctx)["stack"]
+        actual_odds = stack / float(ctx["call_pot"] + stack)
+        if _estimate_equity(ctx, rank_hand, generator) >= actual_odds + _SHORT_CALL_EQUITY_BUFFER:
+            return "call", None
+    return action

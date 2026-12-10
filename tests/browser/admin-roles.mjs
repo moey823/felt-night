@@ -64,5 +64,37 @@ export default async function adminRoles([one,two],sleep,roomPassword) {
   const acted=await request('/tables/'+game.id+'/action',actor,{action:'call',expected_hand:started.hand_no,expected_turn_version:started.turn_version});
   assert(acted.turn_version>started.turn_version,'Admin-role player could not act.');
   await one.screenshot('admin-role-playing');
-  console.log('Admin roles passed: first-account bootstrap, normal player app, grant/remove roles, live session changes, last-admin protection, settings, profiles, table navigation and gameplay.');
+  await click(two,'#admin-tab-users');
+  const resetButton='[data-account-reset="'+owner.player.id+'"]';
+  await wait(two,()=>!document.querySelector('#admin-panel').hidden);
+  await two.resize(390,844);
+  await click(two,resetButton);
+  await wait(two,()=>document.querySelector('#admin-confirm-dialog').open&&document.querySelector('#admin-confirm-title').textContent.includes('@firstowner'));
+  async function fillReset(confirmation) {
+    await ev(two,value=>{
+      document.querySelector('#admin-reset-password').value='test-replacement-password';
+      document.querySelector('#admin-reset-confirm').value=value;
+      document.querySelector('#admin-reset-current').value='test-account-password';
+    },confirmation);
+  }
+  await fillReset('mismatch');
+  await click(two,'#admin-confirm-submit');
+  await wait(two,()=>document.querySelector('#admin-confirm-error').textContent.includes('do not match'));
+  assert((await request('/me',owner)).authenticated,'Mismatched confirmation reset the account.');
+  await click(two,'#admin-confirm-cancel');
+  await click(two,resetButton);
+  assert(await ev(two,()=>[...document.querySelectorAll('#admin-reset-fields input')].every(input=>input.value==='')),
+    'Closing the dialog retained password fields.');
+  await fillReset('test-replacement-password');
+  assert(await ev(two,()=>[...document.querySelectorAll('#admin-confirm-form input,#admin-confirm-form button')].every(node=>{
+    const box=node.getBoundingClientRect();return box.left>=0&&box.right<=innerWidth+1;
+  })), 'Password reset fields are clipped on a phone.');
+  await two.screenshot('admin-password-reset-phone');
+  await click(two,'#admin-confirm-submit');
+  await wait(two,()=>document.querySelector('#admin-accounts-status').textContent.includes('Password reset for @firstowner.'));
+  assert(!(await request('/me',owner)).authenticated,'Reset left the previous session authenticated.');
+  assert((await api('/login',null,{username:'firstowner',password:'test-account-password'})).status===401,'Old password still works.');
+  const resetOwner=await request('/login',null,{username:'firstowner',password:'test-replacement-password'});
+  assert(resetOwner.player.id===owner.player.id&&resetOwner.player.is_admin,'Reset login lost the player identity or role.');
+  console.log('Admin roles and password reset passed: role changes, live sessions, last-admin protection, settings, gameplay, mobile reset, confirmation and revocation.');
 }

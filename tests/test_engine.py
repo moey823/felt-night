@@ -2127,7 +2127,12 @@ class EngineTests(unittest.TestCase):
         hand = state["hand"]
         actor = hand["to_act"]
         opponent = next(player_id for player_id in hand["holes"] if player_id != actor)
-        engine._seat_by_id(state, actor)["is_bot"] = True
+        seat = engine._seat_by_id(state, actor)
+        seat["is_bot"] = True
+        seat["stack"] = 5
+        hand["contrib"] = {actor: 15, opponent: 200}
+        hand["bets"] = dict(hand["contrib"])
+        hand["current_bet"] = 200
         captured = {}
 
         def choose(context, rank_hand, rng=None):
@@ -2141,9 +2146,11 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(action, ("call", None))
         self.assertEqual(set(context), {
             "street", "hole_cards", "board", "hero_seat", "button_seat",
-            "players", "small_blind", "big_blind", "pot", "current_bet",
+            "players", "small_blind", "big_blind", "pot", "call_pot", "current_bet",
             "min_raise", "raise_allowed",
         })
+        self.assertEqual(context["pot"], 215)
+        self.assertEqual(context["call_pot"], 35)
         self.assertEqual(context["hole_cards"], hand["holes"][actor])
         self.assertNotIn(hand["holes"][opponent][0], context["hole_cards"])
         self.assertTrue(all(set(item) == {"seat", "stack", "street_bet", "folded", "all_in"}

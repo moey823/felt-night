@@ -62,6 +62,41 @@ class AccountAdminRoleTests(unittest.TestCase):
     def role(self, auth, target, value):
         return self.request(self.public, "POST", "/poker/api/admin/accounts/"+target["id"]+"/role", {"is_admin": value}, auth)
 
+    def test_admin_password_reset_requires_reauthentication_and_revokes_target_sessions(self):
+        admin, admin_auth = self.register("first")
+        target, target_auth = self.register("second")
+        other, other_auth = self.register("third")
+        login = "/poker/api/login"
+        path = "/poker/api/admin/accounts/" + target["id"] + "/reset-password"
+        creds = {"current_password": "test-account-password", "new_password": "replacement-password"}
+        code, headers, data = self.request(
+            self.public, "POST", login, {"username": target["username"], "password": creds["current_password"]})
+        self.assertEqual(code, 200, data)
+        second_session = (headers["Set-Cookie"].split(";", 1)[0], data["session_proof"], data["csrf"])
+        self.assertEqual(self.request(self.public, "POST", path, creds, other_auth)[2]["error"]["code"],
+                         "admin_required")
+        self.assertEqual(self.request(self.public, "POST", path, creds, admin_auth,
+                                      {"X-SitNgo-CSRF": "bad-csrf"})[2]["error"]["code"], "csrf_failed")
+        self.assertEqual(self.request(self.public, "POST", path, {**creds, "new_password": ""}, admin_auth)[0], 400)
+        self.assertEqual(self.request(self.public, "POST", path, {**creds, "new_password": "x" * 257}, admin_auth)[0], 400)
+        self.assertEqual(self.request(self.public, "POST", path, {**creds, "current_password": "wrong"},
+                                      admin_auth)[2]["error"]["code"], "invalid_current_password")
+        self.assertTrue(self.request(self.public, "GET", "/poker/api/me", auth=target_auth)[2]["authenticated"])
+
+        self.assertEqual(self.request(self.public, "POST", path, creds, admin_auth)[2], {"ok": True})
+        for session in (target_auth, second_session):
+            self.assertFalse(self.request(self.public, "GET", "/poker/api/me", auth=session)[2]["authenticated"])
+        for player, session in ((admin, admin_auth), (other, other_auth)):
+            self.assertEqual(self.request(self.public, "GET", "/poker/api/me", auth=session)[2]["player"]["id"],
+                             player["id"])
+        self.assertEqual(self.request(
+            self.public, "POST", login, {"username": target["username"], "password": creds["current_password"]})[0], 401)
+        code, _, data = self.request(
+            self.public, "POST", login, {"username": target["username"], "password": creds["new_password"]})
+        self.assertEqual(code, 200, data)
+        self.assertEqual(data["player"]["id"], target["id"])
+        self.assertFalse(data["player"]["is_admin"])
+
     def test_first_account_is_admin_and_later_accounts_are_players(self):
         first, first_auth = self.register("first")
         second, second_auth = self.register("second")

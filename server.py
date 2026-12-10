@@ -503,7 +503,7 @@ _DIAGNOSTIC_ROUTE_PATTERNS = (
      "/poker/api/admin/history/{id}/delete"),
     (r"/poker/api/admin/history/[a-f0-9]{32}",
      "/poker/api/admin/history/{id}"),
-    (r"/poker/api/admin/accounts/[a-f0-9]{32}/(role|delete)",
+    (r"/poker/api/admin/accounts/[a-f0-9]{32}/(role|delete|reset-password)",
      "/poker/api/admin/accounts/{id}/{operation}"),
     (r"/poker/api/tables/[a-f0-9]{32}", "/poker/api/tables/{id}"),
     (r"/poker/api/tables/[a-f0-9]{32}/rebuy/decline",
@@ -1457,6 +1457,39 @@ class Store:
                     "SELECT COUNT(*) FROM accounts WHERE is_admin=1").fetchone()[0] <= 1:
                 raise AppError(409, "last_admin", "Add another admin before removing the last admin.")
             conn.execute("UPDATE accounts SET is_admin=? WHERE player_id=?", (int(is_admin), player_id))
+            conn.commit()
+        except Exception:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def reset_account_password(self, actor_id, token, player_id, current_password, new_password):
+        if actor_id == player_id:
+            raise AppError(409, "self_password_reset", "Change your own password from your profile.")
+        conn = self.connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            actor = conn.execute("""
+                SELECT a.password_salt, a.password_verifier
+                FROM accounts a JOIN sessions s ON s.player_id=a.player_id
+                WHERE a.player_id=? AND a.is_admin=1 AND s.token_hash=? AND s.expires>?
+            """, (actor_id, self.hash_token(token), time.time())).fetchone()
+            if actor is None:
+                raise AppError(403, "admin_required", "Room admin access is required.")
+            verifier = self._password_verifier(current_password, bytes.fromhex(actor["password_salt"]))
+            if not hmac.compare_digest(verifier, actor["password_verifier"]):
+                raise AppError(403, "invalid_current_password", "Your admin password is incorrect.")
+
+            salt = secrets.token_bytes(16)
+            updated = conn.execute(
+                "UPDATE accounts SET password_salt=?,password_verifier=? WHERE player_id=?",
+                (salt.hex(), self._password_verifier(new_password, salt), player_id),
+            )
+            if updated.rowcount != 1:
+                raise AppError(404, "account_not_found", "Account not found.")
+            conn.execute("DELETE FROM sessions WHERE player_id=?", (player_id,))
             conn.commit()
         except Exception:
             if conn.in_transaction:
@@ -3032,6 +3065,32 @@ class Handler(BaseHTTPRequestHandler):
                     "avatar": avatar,
                     "avatars": self.app.store.avatar_preset_catalog(),
                 })
+                return
+
+            password_reset = re.fullmatch(r"/poker/api/admin/accounts/([a-f0-9]{32})/reset-password", path)
+            if password_reset:
+                if not player.get("is_admin"):
+                    raise AppError(403, "admin_required", "Room admin access is required.")
+                if set(body) != {"current_password", "new_password"}:
+                    raise AppError(400, "invalid_password_reset", "Enter your admin password and a new password.")
+                current_password = self._password(body["current_password"], registration=True)
+                new_password = self._password(body["new_password"], registration=True)
+                client_key = "!password-reset:" + self._client_key()
+                retry = self.app.store.login_allowed(client_key, now)
+                if retry:
+                    self._json(429, {"error": {"code": "login_throttled",
+                                               "message": "Too many password attempts. Try again later."}},
+                               {"Retry-After": str(retry)})
+                    return
+                try:
+                    self.app.store.reset_account_password(
+                        player["id"], token, password_reset.group(1), current_password, new_password,
+                    )
+                except AppError as exc:
+                    if exc.code == "invalid_current_password":
+                        self.app.store.record_failed_login(client_key, now)
+                    raise
+                self._json(200, {"ok": True})
                 return
 
             account_delete = re.fullmatch(r"/poker/api/admin/accounts/([a-f0-9]{32})/delete", path)

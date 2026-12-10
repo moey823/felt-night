@@ -195,7 +195,7 @@
         </form>
         <section id="admin-users-panel" role="tabpanel" aria-labelledby="admin-tab-users" class="panel admin-accounts-panel" hidden>
           <div class="section-heading compact"><div><div class="panel-kicker">ACCOUNT ACCESS</div><h2 id="admin-accounts-title">Users</h2></div><button id="admin-accounts-refresh" class="button button-outline button-small" type="button">Refresh</button></div>
-          <p class="muted">Search accounts, manage admin access, or delete other non-admin accounts. Keep at least one admin.</p>
+          <p class="muted">Search accounts, reset passwords, manage admin access, or delete other non-admin accounts.</p>
           <label for="admin-accounts-filter">Find an account</label><input id="admin-accounts-filter" type="search" placeholder="Username or name" autocomplete="off">
           <p id="admin-accounts-status" class="muted" role="status" aria-live="polite"></p>
           <div id="admin-accounts-list" class="admin-accounts-list"></div>
@@ -234,9 +234,16 @@
       </section>
 
       <dialog id="admin-confirm-dialog" class="admin-confirm-dialog" aria-labelledby="admin-confirm-title" aria-describedby="admin-confirm-description">
-        <h2 id="admin-confirm-title"></h2><p id="admin-confirm-description"></p>
-        <p id="admin-confirm-error" role="alert" hidden></p>
-        <div class="admin-confirm-actions"><button id="admin-confirm-cancel" type="button" class="button button-outline">Cancel</button><button id="admin-confirm-submit" type="button" class="button button-danger">Delete</button></div>
+        <form id="admin-confirm-form">
+          <h2 id="admin-confirm-title"></h2><p id="admin-confirm-description"></p>
+          <fieldset id="admin-reset-fields" hidden disabled>
+            <div class="settings-field"><label for="admin-reset-password">New password</label><input id="admin-reset-password" type="password" autocomplete="new-password" maxlength="256" required></div>
+            <div class="settings-field"><label for="admin-reset-confirm">Confirm new password</label><input id="admin-reset-confirm" type="password" autocomplete="new-password" maxlength="256" required></div>
+            <div class="settings-field"><label for="admin-reset-current">Your admin password</label><input id="admin-reset-current" type="password" autocomplete="current-password" maxlength="256" required></div>
+          </fieldset>
+          <p id="admin-confirm-error" role="alert" hidden></p>
+          <div class="admin-confirm-actions"><button id="admin-confirm-cancel" type="button" class="button button-outline">Cancel</button><button id="admin-confirm-submit" type="submit" class="button button-danger">Delete</button></div>
+        </form>
       </dialog>
 
       <dialog id="admin-history-dialog" class="admin-history-dialog" aria-labelledby="admin-history-title">

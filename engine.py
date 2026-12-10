@@ -1680,6 +1680,15 @@ def _choose_bot_action(
             "all_in": bool(public_seat["stack"] == 0 and not folded),
         })
 
+    current = hand.get("current_bet", 0)
+    player_bet = hand.get("bets", {}).get(player_id, 0)
+    to_call = max(0, current - player_bet)
+    max_total = player_bet + seat["stack"]
+    contributions = hand.get("contrib", {})
+    # Each player's contribution above the bot's all-in cap is outside its pot.
+    eligible_contribution = contributions.get(player_id, 0) + min(to_call, seat["stack"])
+    call_pot = sum(min(amount, eligible_contribution) for amount in contributions.values())
+
     context = {
         "street": hand.get("street", "preflop"),
         "hole_cards": list(hand.get("holes", {}).get(player_id, [])),
@@ -1689,8 +1698,9 @@ def _choose_bot_action(
         "players": participants,
         "small_blind": hand.get("small_blind", state["blinds"]["small"]),
         "big_blind": hand.get("big_blind", state["blinds"]["big"]),
-        "pot": sum(hand.get("contrib", {}).values()),
-        "current_bet": hand.get("current_bet", 0),
+        "pot": sum(contributions.values()),
+        "call_pot": call_pot,
+        "current_bet": current,
         "min_raise": hand.get("min_raise", hand.get("big_blind", 0)),
         "raise_allowed": bool(
             _has_raise_right(hand, player_id)
@@ -1698,10 +1708,6 @@ def _choose_bot_action(
         ),
     }
 
-    current = hand.get("current_bet", 0)
-    player_bet = hand.get("bets", {}).get(player_id, 0)
-    to_call = max(0, current - player_bet)
-    max_total = player_bet + seat["stack"]
     raise_allowed = context["raise_allowed"]
 
     def fallback() -> Tuple[str, Optional[int]]:

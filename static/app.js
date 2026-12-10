@@ -4112,27 +4112,50 @@
     var dialog = byId("admin-confirm-dialog");
     state.adminConfirmTarget = null;
     state.adminConfirmBusy = false;
+    byId("admin-confirm-form").reset();
+    byId("admin-reset-fields").hidden = true;
+    byId("admin-reset-fields").disabled = true;
     if (dialog.open) dialog.close();
     byId("admin-confirm-cancel").disabled = false;
     byId("admin-confirm-submit").disabled = false;
   }
   function openAdminConfirm(target) {
     state.adminConfirmTarget = target;
-    byId("admin-confirm-title").textContent = target.kind === "account" ? "Delete @" + target.username + "?"
-      : "Purge " + target.count + (target.count === 1 ? " game with bots?" : " games with bots?");
-    byId("admin-confirm-description").textContent = target.kind === "account"
-      ? "This permanently removes the account, its sign-in sessions, and its profile image. Saved game results remain. Accounts in active games must leave or end those games first."
-      : "This permanently removes these past games and their saved history. Active games and games without bots are kept.";
-    byId("admin-confirm-submit").textContent = target.kind === "account" ? "Delete account" : "Purge " + target.count + (target.count === 1 ? " game" : " games");
+    var reset = target.kind === "password";
+    var title = byId("admin-confirm-title"), description = byId("admin-confirm-description");
+    var submit = byId("admin-confirm-submit"), fields = byId("admin-reset-fields");
+    if (reset) {
+      title.textContent = "Reset password for @" + target.username + "?";
+      description.textContent = "This signs the player out on every device. Share the new password privately.";
+      submit.textContent = "Reset password";
+    } else if (target.kind === "account") {
+      title.textContent = "Delete @" + target.username + "?";
+      description.textContent = "This permanently removes the account, its sign-in sessions, and its profile image. Saved game results remain. Accounts in active games must leave or end those games first.";
+      submit.textContent = "Delete account";
+    } else {
+      title.textContent = "Purge " + target.count + (target.count === 1 ? " game with bots?" : " games with bots?");
+      description.textContent = "This permanently removes these past games and their saved history. Active games and games without bots are kept.";
+      submit.textContent = "Purge " + target.count + (target.count === 1 ? " game" : " games");
+    }
+    submit.classList.toggle("button-danger", !reset);
+    submit.classList.toggle("button-primary", reset);
+    fields.hidden = !reset;
+    fields.disabled = !reset;
     byId("admin-confirm-error").hidden = true;
     byId("admin-confirm-dialog").showModal();
-    byId("admin-confirm-cancel").focus();
+    byId(reset ? "admin-reset-password" : "admin-confirm-cancel").focus();
   }
   byId("admin-accounts-list").addEventListener("click", function (event) {
-    var button = event.target.closest("[data-account-delete]");
+    var button = event.target.closest("[data-account-delete], [data-account-reset]");
     if (!button || !state.adminOpen || state.adminRoleSaving || state.adminConfirmBusy) return;
-    var account = state.adminAccounts.find(function (row) { return row.player_id === button.dataset.accountDelete; });
-    if (account && !account.is_admin) openAdminConfirm({kind: "account", id: account.player_id, username: account.username});
+    var id = button.dataset.accountReset || button.dataset.accountDelete;
+    var account = state.adminAccounts.find(function (row) { return row.player_id === id; });
+    if (!account) return;
+    if (button.dataset.accountReset) {
+      openAdminConfirm({kind: "password", id: account.player_id, username: account.username});
+    } else if (!account.is_admin) {
+      openAdminConfirm({kind: "account", id: account.player_id, username: account.username});
+    }
   });
   byId("admin-purge-bots").addEventListener("click", async function () {
     if (!state.adminOpen || state.adminConfirmBusy) return;
@@ -4154,20 +4177,43 @@
   byId("admin-confirm-dialog").addEventListener("click", function (event) {
     if (!state.adminConfirmBusy && isDialogBackdropClick(byId("admin-confirm-dialog"), event)) closeAdminConfirm();
   });
-  byId("admin-confirm-submit").addEventListener("click", async function () {
+  byId("admin-confirm-form").addEventListener("submit", async function (event) {
+    event.preventDefault();
     var target = state.adminConfirmTarget;
     if (!state.adminOpen || !state.isAdmin || !target || state.adminConfirmBusy) return;
     var actor = String(state.player && state.player.id || ""), proof = state.sessionProof;
+    var error = byId("admin-confirm-error");
+    var path, payload;
+    if (target.kind === "password") {
+      var password = byId("admin-reset-password").value;
+      if (password !== byId("admin-reset-confirm").value) {
+        error.textContent = "The new passwords do not match.";
+        error.hidden = false;
+        byId("admin-reset-confirm").focus();
+        return;
+      }
+      path = "/admin/accounts/" + encodeURIComponent(target.id) + "/reset-password";
+      payload = {current_password: byId("admin-reset-current").value, new_password: password};
+      byId("admin-reset-current").value = "";
+      byId("admin-reset-fields").disabled = true;
+    } else if (target.kind === "account") {
+      path = "/admin/accounts/" + encodeURIComponent(target.id) + "/delete";
+      payload = {confirm_delete: true};
+    } else {
+      path = "/admin/history/purge-bots";
+      payload = {confirm_delete: true, selection_token: target.selection_token};
+    }
+    error.hidden = true;
     state.adminConfirmBusy = true;
     byId("admin-confirm-submit").disabled = true;
     byId("admin-confirm-cancel").disabled = true;
     try {
-      var result = await mutate(target.kind === "account"
-        ? "/admin/accounts/" + encodeURIComponent(target.id) + "/delete" : "/admin/history/purge-bots",
-        target.kind === "account" ? {confirm_delete: true} : {confirm_delete: true, selection_token: target.selection_token});
+      var result = await mutate(path, payload);
       if (String(state.player && state.player.id || "") !== actor || state.sessionProof !== proof || state.adminConfirmTarget !== target) return;
       closeAdminConfirm();
-      if (target.kind === "account") {
+      if (target.kind === "password") {
+        byId("admin-accounts-status").textContent = "Password reset for @" + target.username + ".";
+      } else if (target.kind === "account") {
         byId("admin-accounts-status").textContent = "Account deleted.";
         await loadAdminAccounts();
       } else {
@@ -4177,11 +4223,12 @@
       }
     } catch (err) {
       if (state.adminConfirmTarget !== target) return;
-      byId("admin-confirm-error").textContent = err.message;
-      byId("admin-confirm-error").hidden = false;
+      error.textContent = err.message;
+      error.hidden = false;
     } finally {
       if (state.adminConfirmTarget === target) {
         state.adminConfirmBusy = false;
+        if (target.kind === "password") byId("admin-reset-fields").disabled = false;
         byId("admin-confirm-submit").disabled = false;
         byId("admin-confirm-cancel").disabled = false;
       }
@@ -4195,13 +4242,16 @@
     });
     byId("admin-accounts-list").innerHTML = rows.map(function (row) {
       var lastAdmin = row.is_admin && state.adminCount <= 1;
+      var otherAccount = row.player_id !== String(state.player && state.player.id || "");
       return '<div class="admin-account"><div><strong>' + esc(row.display_name) + '</strong><span>@' +
         esc(row.username) + (row.is_admin ? ' · Admin' : '') + '</span></div><div class="admin-account-actions"><button type="button" class="button button-outline button-small" data-account-role="' +
         esc(row.player_id) + '" data-role-next="' + String(!row.is_admin) + '"' +
         (lastAdmin || state.adminRoleSaving ? ' disabled' : '') + ' aria-label="' +
         esc((row.is_admin ? 'Remove admin role from ' : 'Make admin: ') + row.username) + '">' +
         (lastAdmin ? 'Last admin' : row.is_admin ? 'Remove admin' : 'Make admin') + '</button>' +
-        (!row.is_admin && row.player_id !== String(state.player && state.player.id || '')
+        (otherAccount ? '<button type="button" class="button button-outline button-small" data-account-reset="' +
+          esc(row.player_id) + '" aria-label="' + esc('Reset password for ' + row.username) + '">Reset password</button>' : '') +
+        (!row.is_admin && otherAccount
           ? '<button type="button" class="button button-danger button-small" data-account-delete="' + esc(row.player_id) +
             '" aria-label="' + esc('Delete account ' + row.username) + '">Delete account</button>' : '') + '</div></div>';
     }).join("") || '<p class="muted">No matching accounts.</p>';
