@@ -2218,21 +2218,33 @@ class ServerAuthTests(unittest.TestCase):
         )
         self.assertEqual(status, 401)
 
+        with self.app.store.connect() as conn:
+            conn.execute("UPDATE meta SET value=? WHERE key='global_config'",
+                         (json.dumps({"showdown_seconds": 5}),))
         status, _, normal_config = self.request(
             "GET", "/poker/api/config", cookie=host_cookie, proof=host_proof,
         )
         self.assertEqual(status, 200, normal_config)
+        self.assertEqual(normal_config["config"]["show_cards_seconds"], 2)
         self.assertEqual(normal_config["config"]["bet_presets"]["preflop_bb"], [2.5, 3, 4])
+        status, _, admin_config = self.request("GET", "/poker/api/admin/config", **admin_auth)
+        self.assertEqual(status, 200, admin_config)
+        self.assertEqual(admin_config["config"]["show_cards_seconds"], 2)
         status, _, not_admin = self.request(
             "GET", "/poker/api/admin/config", cookie=host_cookie, proof=host_proof,
         )
         self.assertEqual(status, 403)
         self.assertEqual(not_admin["error"]["code"], "admin_required")
         status, _, not_admin_write = self.request(
-            "POST", "/poker/api/admin/config", {"runout_seconds": 3}, **host_auth,
+            "POST", "/poker/api/admin/config", {"show_cards_seconds": 3}, **host_auth,
         )
         self.assertEqual(status, 403)
         self.assertEqual(not_admin_write["error"]["code"], "admin_required")
+        status, _, missing_csrf = self.request(
+            "POST", "/poker/api/admin/config", {"show_cards_seconds": 3}, **dict(admin_auth, csrf=None),
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(missing_csrf["error"]["code"], "csrf_failed")
 
         for bad_config in (
             {"runout_seconds": 0},
@@ -2240,6 +2252,8 @@ class ServerAuthTests(unittest.TestCase):
             {"uncontested_seconds": -1},
             {"uncontested_seconds": 61},
             {"uncontested_seconds": True},
+            *({"show_cards_seconds": value}
+              for value in (0, 0.5, 60.5, True, "2", None, float("nan"), float("inf"))),
             {"bet_presets": {"preflop_bb": [3, 2]}},
             {"bet_presets": {"postflop_percent": [0, 50]}},
         ):
@@ -2254,7 +2268,7 @@ class ServerAuthTests(unittest.TestCase):
             "starting_stack": 1000, "small_blind": 10, "big_blind": 20,
             "level_minutes": 97, "turn_seconds": 19, "runout_seconds": 1.5,
             "blind_announcement_seconds": 0, "elimination_announcement_seconds": 61,
-            "showdown_seconds": -1, "buy_in": 25,
+            "showdown_seconds": -1, "show_cards_seconds": 42, "buy_in": 25,
             "payout_percentages": [60, 25, 15],
         }
         status, _, created = self.request("POST", "/poker/api/tables", cfg, **host_auth)
@@ -2264,7 +2278,7 @@ class ServerAuthTests(unittest.TestCase):
         for field, default in (
             ("runout_seconds", 2.5), ("blind_announcement_seconds", 5),
             ("elimination_announcement_seconds", 5), ("showdown_seconds", 5),
-            ("uncontested_seconds", 1.5),
+            ("uncontested_seconds", 1.5), ("show_cards_seconds", 2),
         ):
             self.assertEqual(table["config"][field], default)
         self.assertEqual(table["config"]["level_minutes"], 97)
@@ -2292,7 +2306,7 @@ class ServerAuthTests(unittest.TestCase):
             ("max_seats", 4), ("runout_seconds", 7),
             ("blind_announcement_seconds", 10),
             ("elimination_announcement_seconds", 10), ("showdown_seconds", 10),
-            ("uncontested_seconds", 10),
+            ("uncontested_seconds", 10), ("show_cards_seconds", 10),
         ):
             status, _, rejected = self.request(
                 "POST", path + "/settings", {field: value}, **host_auth,
@@ -2308,6 +2322,7 @@ class ServerAuthTests(unittest.TestCase):
                 "elimination_announcement_seconds": 6,
                 "showdown_seconds": 7,
                 "uncontested_seconds": 8.25,
+                "show_cards_seconds": 2.75,
                 "bet_presets": {
                     "preflop_bb": [2, 2.5, 4, 5],
                     "postflop_percent": [25, 50, 75, 100, 150],
@@ -2318,12 +2333,14 @@ class ServerAuthTests(unittest.TestCase):
         self.assertEqual(status, 200, changed)
         self.assertEqual(changed["config"]["runout_seconds"], 3.25)
         self.assertEqual(changed["config"]["uncontested_seconds"], 8.25)
+        self.assertEqual(changed["config"]["show_cards_seconds"], 2.75)
         self.assertEqual(changed["config"]["bet_presets"]["postflop_percent"], [25, 50, 75, 100, 150])
 
         status, _, started = self.request("POST", path + "/start", {}, **host_auth)
         self.assertEqual(status, 200, started)
         self.assertEqual(started["table"]["config"]["max_seats"], 2)
         self.assertEqual(started["table"]["config"]["uncontested_seconds"], 8.25)
+        self.assertEqual(started["table"]["config"]["show_cards_seconds"], 2.75)
         self.assertEqual(started["table"]["config"]["payout_percentages"], [71, 29])
         self.assertEqual(started["table"]["prize"]["payout_percentages"], [71, 29])
         self.assertAlmostEqual(
@@ -2350,7 +2367,7 @@ class ServerAuthTests(unittest.TestCase):
         self.assertEqual(status, 200, updated_detail)
         original_turn_deadline = updated_detail["table"]["turn_deadline"]
         status, _, changed_again = self.request(
-            "POST", "/poker/api/admin/config", {"runout_seconds": 2}, **admin_auth,
+            "POST", "/poker/api/admin/config", {"runout_seconds": 2, "show_cards_seconds": 60}, **admin_auth,
         )
         self.assertEqual(status, 200, changed_again)
         status, _, refreshed = self.request("GET", path, cookie=host_cookie, proof=host_proof)
@@ -2358,6 +2375,12 @@ class ServerAuthTests(unittest.TestCase):
         self.assertEqual(refreshed["table"]["config"]["runout_seconds"], 2)
         self.assertEqual(refreshed["table"]["turn_deadline"], original_turn_deadline)
         self.assertEqual(refreshed["table"]["runout_at"], future_runout)
+        self.assertEqual(refreshed["table"]["config"]["show_cards_seconds"], 60)
+        restored_store = server.Store(str(self.data_dir), TEST_ROOM_PASSWORD)
+        self.assertEqual(restored_store.get_global_config()["show_cards_seconds"], 60)
+        status, _, new_table = self.create_table(host_cookie, host_proof, host_csrf, name="Updated show timer")
+        self.assertEqual(status, 201, new_table)
+        self.assertEqual(new_table["table"]["config"]["show_cards_seconds"], 60)
 
         status, _, admin_tables = self.request(
             "GET", "/poker/api/tables", cookie=admin_cookie, proof=admin_proof,
@@ -2449,7 +2472,7 @@ class ServerAuthTests(unittest.TestCase):
             {"max_seats": 3}, {"starting_stack": 2000},
             {"small_blind": 20}, {"big_blind": 40},
             {"buy_in": 0}, {"payout_percentages": [100]},
-            {"runout_seconds": 3}, {"showdown_seconds": 4},
+            {"runout_seconds": 3}, {"showdown_seconds": 4}, {"show_cards_seconds": 3},
             {"name": "Renamed while playing"},
         ):
             with self.subTest(forbidden=forbidden):
@@ -3085,15 +3108,25 @@ class ServerAuthTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_show_cards_http_reveals_only_the_target_hand_and_updates_replay(self):
+    def test_show_cards_http_reveals_only_during_the_winners_window_and_updates_replay(self):
         host_cookie, host_proof, host_csrf, host = self.login("Reveal Host")
         guest_cookie, guest_proof, guest_csrf, guest = self.login("Reveal Guest")
         rail_cookie, rail_proof, rail_csrf, _ = self.login("Reveal Rail", with_avatar=False)
-        host_auth = {"cookie": host_cookie, "proof": host_proof, "csrf": host_csrf}
-        guest_auth = {"cookie": guest_cookie, "proof": guest_proof, "csrf": guest_csrf}
-        rail_auth = {"cookie": rail_cookie, "proof": rail_proof, "csrf": rail_csrf}
+        admin_cookie, admin_proof, admin_csrf, _ = self.enable_admin()
+        host_auth = dict(cookie=host_cookie, proof=host_proof, csrf=host_csrf)
+        guest_auth = dict(cookie=guest_cookie, proof=guest_proof, csrf=guest_csrf)
+        rail_auth = dict(cookie=rail_cookie, proof=rail_proof, csrf=rail_csrf)
+        admin_auth = dict(cookie=admin_cookie, proof=admin_proof, csrf=admin_csrf)
         player_auth = {host["id"]: host_auth, guest["id"]: guest_auth}
 
+        def request_at(instant, method, path, payload=None, **auth):
+            with patch.object(server.time, "time", return_value=instant):
+                return self.request(method, path, payload, **auth)
+
+        status, _, pacing = self.request(
+            "POST", "/poker/api/admin/config", {"show_cards_seconds": 2.75}, **admin_auth,
+        )
+        self.assertEqual(status, 200, pacing)
         status, _, created = self.create_table(host_cookie, host_proof, host_csrf, max_seats=2)
         self.assertEqual(status, 201, created)
         table_id = created["table"]["id"]
@@ -3103,85 +3136,125 @@ class ServerAuthTests(unittest.TestCase):
             status, _, started = self.request("POST", path + "/" + operation, {}, **auth)
             self.assertEqual(status, 200, started)
         table = started["table"]
-        first_winner = table["big_blind_id"]
-        first_folder = table["actor_id"]
-        winner_auth = player_auth[first_winner]
-        folder_auth = player_auth[first_folder]
-        request = {"expected_hand": 1}
-        for expected, auth in (
-            (401, {}),
-            (403, dict(winner_auth, csrf=None)),
-            (409, winner_auth),
-        ):
-            status, _, error = self.request("POST", reveal_path, request, **auth)
+        winner_id = table["big_blind_id"]
+        folder_id = table["actor_id"]
+        winner_auth = player_auth[winner_id]
+        folder_auth = player_auth[folder_id]
+        first_hand = {"expected_hand": 1}
+        for expected, auth in ((401, {}), (403, dict(winner_auth, csrf=None)), (409, winner_auth)):
+            status, _, error = self.request("POST", reveal_path, first_hand, **auth)
             self.assertEqual(status, expected, error)
         for invalid in (
             {"expected_hand": True},
             {"expected_hand": 1, "cards": ["As", "Ah"]},
-            {"expected_hand": 1, "player_id": first_winner},
+            {"expected_hand": 1, "player_id": winner_id},
         ):
             status, _, error = self.request("POST", reveal_path, invalid, **winner_auth)
             self.assertEqual(status, 400, error)
 
-        status, _, settled = self.request("POST", path + "/action", {
+        fold_at = time.time() + 1
+        status, _, settled = request_at(fold_at, "POST", path + "/action", {
             "action": "fold", "expected_hand": 1, "expected_turn_version": table["turn_version"],
         }, **folder_auth)
         self.assertEqual(status, 200, settled)
-        next_hand_at = settled["table"]["next_hand_at"]
-        folded_result = settled["table"]["last_hand_result"]
-        self.assertNotIn("showable_cards", folded_result["viewer"])
-        self.assertNotIn("shown_cards", folded_result)
+        settled = settled["table"]
+        choice_until = settled["hand_complete_at"]
+        self.assertEqual(choice_until, fold_at + 5)
+        self.assertNotIn("shown_cards", settled["last_hand_result"])
+        self.assertNotIn("showable_cards", settled["last_hand_result"]["viewer"])
         for auth in (folder_auth, rail_auth):
-            status, _, error = self.request("POST", reveal_path, request, **auth)
+            status, _, error = request_at(fold_at, "POST", reveal_path, first_hand, **auth)
             self.assertEqual(status, 403, error)
 
-        current = self.app.store.mutate_table(table_id, lambda state: state, next_hand_at)
-        self.assertEqual(current["hand_no"], 2)
-        status, _, winner_view = self.request("GET", path, **winner_auth)
+        show_at = choice_until - 0.25
+        status, _, winner_view = request_at(show_at, "GET", path, **winner_auth)
         self.assertEqual(status, 200, winner_view)
         cards = winner_view["table"]["last_hand_result"]["viewer"]["showable_cards"]
-        status, _, before = self.request("GET", path + "/last-hand", **rail_auth)
+        self.assertEqual(cards, winner_view["table"]["viewer"]["hole_cards"])
+        status, _, before = request_at(show_at, "GET", path + "/last-hand", **rail_auth)
         self.assertEqual(status, 200, before)
         self.assertNotIn("shown_cards", before["hand"])
         self.assertTrue(all(not seat["cards"] for seat in before["hand"]["players"]))
 
-        status, _, revealed = self.request("POST", reveal_path, request, **winner_auth)
+        status, _, revealed = request_at(show_at, "POST", reveal_path, first_hand, **winner_auth)
         self.assertEqual(status, 200, revealed)
         revealed = revealed["table"]
+        reveal_until = show_at + 2.75
+        self.assertEqual(revealed["hand_no"], 1)
+        self.assertEqual(revealed["hand_complete_at"], reveal_until)
+        self.assertEqual(revealed["next_hand_at"], reveal_until)
         self.assertEqual(revealed["last_hand_result"]["shown_cards"], cards)
         self.assertNotIn("showable_cards", revealed["last_hand_result"]["viewer"])
-        self.assertEqual(revealed["version"], current["version"] + 1)
-        self.assertEqual(revealed["turn_version"], current["turn_version"])
-        self.assertEqual(revealed["turn_deadline"], current["hand"]["turn_deadline"])
-        self.assertEqual(revealed["viewer"]["hole_cards"], current["hand"]["holes"][first_winner])
-        self.assertEqual(self.app.store.mutate_table(table_id, lambda state: state, time.time())["hand"],
-                         current["hand"])
+        self.assertEqual(revealed["version"], settled["version"] + 1)
+        self.assertEqual(revealed["turn_version"], settled["turn_version"])
 
-        status, _, duplicate = self.request("POST", reveal_path, request, **winner_auth)
+        status, _, duplicate = request_at(show_at + 0.25, "POST", reveal_path, first_hand, **winner_auth)
         self.assertEqual(status, 200, duplicate)
         self.assertEqual(duplicate["table"]["version"], revealed["version"])
-        status, _, rail_view = self.request("GET", path, **rail_auth)
+        self.assertEqual(duplicate["table"]["next_hand_at"], reveal_until)
+        status, _, updated_pacing = request_at(
+            show_at + 0.5, "POST", "/poker/api/admin/config", {"show_cards_seconds": 4.5}, **admin_auth,
+        )
+        self.assertEqual(status, 200, updated_pacing)
+        status, _, rail_view = request_at(reveal_until - 0.25, "GET", path, **rail_auth)
         self.assertEqual(status, 200, rail_view)
-        self.assertEqual(rail_view["table"]["last_hand_result"]["shown_cards"], cards)
-        self.assertIsNone(rail_view["table"]["last_hand_result"]["viewer"])
-        self.assertTrue(all("cards" not in seat for seat in rail_view["table"]["seats"]))
+        live = rail_view["table"]
+        self.assertEqual(live["hand_no"], 1)
+        self.assertEqual(live["hand_complete_at"], reveal_until)
+        self.assertEqual(live["next_hand_at"], reveal_until)
+        self.assertEqual(live["last_hand_result"]["shown_cards"], cards)
+        self.assertIsNone(live["last_hand_result"]["viewer"])
+        self.assertEqual({seat["id"]: seat["cards"] for seat in live["seats"] if "cards" in seat},
+                         {winner_id: cards})
 
-        second_folder_auth = player_auth[current["hand"]["to_act"]]
-        status, _, second_result = self.request("POST", path + "/action", {
-            "action": "fold", "expected_hand": 2, "expected_turn_version": current["turn_version"],
-        }, **second_folder_auth)
-        self.assertEqual(status, 200, second_result)
-        status, _, stale = self.request("POST", reveal_path, request, **winner_auth)
+        status, _, dealt = request_at(reveal_until, "GET", path, **rail_auth)
+        self.assertEqual(status, 200, dealt)
+        dealt = dealt["table"]
+        self.assertEqual(dealt["hand_no"], 2)
+        self.assertTrue(all("cards" not in seat for seat in dealt["seats"]))
+        status, _, stale = request_at(reveal_until, "POST", reveal_path, first_hand, **winner_auth)
         self.assertEqual(status, 409, stale)
         for auth in (winner_auth, rail_auth):
-            status, _, replay = self.request("GET", path + "/last-hand?number=1", **auth)
+            status, _, replay = request_at(reveal_until, "GET", path + "/last-hand?number=1", **auth)
             self.assertEqual(status, 200, replay)
             self.assertEqual(replay["hand"]["number"], 1)
             self.assertEqual(replay["hand"]["shown_cards"], cards)
             seats = {seat["player_id"]: seat for seat in replay["hand"]["players"]}
-            self.assertEqual(seats[first_winner]["cards"], cards)
-            self.assertEqual(seats[first_folder]["cards"], [])
+            self.assertEqual(seats[winner_id]["cards"], cards)
+            self.assertEqual(seats[folder_id]["cards"], [])
             self.assertIn("showed [%s]" % " ".join(cards), replay["hand"]["history_text"])
+
+        # A blind announcement can hold the completed hand past the choice deadline.
+        second_fold_at = reveal_until + 1
+
+        def queue_blind_change(state):
+            state["blinds"]["next_level_at"] = second_fold_at
+            return state
+
+        self.app.store.mutate_table(table_id, queue_blind_change, reveal_until)
+        status, _, second = request_at(second_fold_at, "POST", path + "/action", {
+            "action": "fold", "expected_hand": 2, "expected_turn_version": dealt["turn_version"],
+        }, **player_auth[dealt["actor_id"]])
+        self.assertEqual(status, 200, second)
+        second = second["table"]
+        second_winner = player_auth[dealt["big_blind_id"]]
+        second_hand = {"expected_hand": 2}
+        choice_until = second["hand_complete_at"]
+        self.assertGreater(second["next_hand_at"], choice_until)
+        status, _, late = request_at(choice_until, "POST", reveal_path, second_hand, **second_winner)
+        self.assertEqual(status, 409, late)
+        self.assertEqual(late["error"]["code"], "cards_not_showable")
+        status, _, winner_view = request_at(choice_until, "GET", path, **second_winner)
+        self.assertEqual(status, 200, winner_view)
+        self.assertEqual(winner_view["table"]["hand_no"], 2)
+        self.assertNotIn("showable_cards", winner_view["table"]["last_hand_result"]["viewer"])
+        status, _, after_deal = request_at(second["next_hand_at"], "POST", reveal_path, second_hand, **second_winner)
+        self.assertEqual(status, 409, after_deal)
+        self.assertEqual(after_deal["error"]["code"], "stale_hand")
+        status, _, private_replay = request_at(second["next_hand_at"], "GET", path + "/last-hand?number=2", **rail_auth)
+        self.assertEqual(status, 200, private_replay)
+        self.assertNotIn("shown_cards", private_replay["hand"])
+        self.assertTrue(all(not seat["cards"] for seat in private_replay["hand"]["players"]))
 
     def test_last_hand_replay_is_authenticated_sanitized_and_selects_latest_completed(self):
         host_cookie, host_proof, host_csrf, host = self.login("Replay Host")

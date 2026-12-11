@@ -5367,8 +5367,7 @@ body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my
   color: #d5e5bd;
 }
 .hand-recap-button[data-won="true"] .hand-recap-link { color: #f5d989; }
-.hand-recap-compact,
-.hand-recap-show-label { display: none; }
+.hand-recap-compact { display: none; }
 .table-fullscreen-icon { display: none; }
 #hand-recap-number,
 #hand-recap-first-winner,
@@ -5387,14 +5386,6 @@ body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my
   padding-left: 5px;
   border-left: 1px solid #91a28b;
   font-size: 11px;
-}
-.hand-recap-show-cards {
-  flex: 0 0 auto;
-  min-height: 42px;
-  padding-inline: 8px;
-  color: #f4e3a5;
-  font-size: 11px;
-  white-space: nowrap;
 }
 .hand-recap-button:has(.hand-recap-shown:not([hidden])) {
   grid-template-columns: minmax(0, 1fr) auto;
@@ -5441,7 +5432,6 @@ body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my
   }
 }
 @container table-title (max-width: 275px) {
-  .hand-recap-show-cards,
   #hand-recap-number,
   #hand-recap-full-outcome,
   #hand-recap-winners { display: none; }
@@ -5458,10 +5448,7 @@ body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my
   }
   #hand-recap-other-winners { flex: 0 0 auto; }
   .hand-recap-summary { font-size: 12px; }
-  .hand-recap-link-arrow,
-  .hand-recap-show-label,
-  .hand-recap-button[data-can-show="true"] .hand-recap-replay-label { display: none; }
-  .hand-recap-button[data-can-show="true"] .hand-recap-show-label { display: inline; }
+  .hand-recap-link-arrow { display: none; }
   .hand-recap-shown {
     grid-area: 2 / 2;
     display: flex;
@@ -5474,9 +5461,7 @@ body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my
 @container table-title (max-width: 169px) {
   .hand-recap-meta { font-size: 9px; line-height: 10px; }
   .hand-recap-summary { align-self: center; font-size: 11px; }
-  .hand-recap-shown { display: grid; gap: 0 2px; }
-  .hand-recap-shown-label { line-height: 8px; }
-  .hand-recap-card { line-height: 10px; }
+  .hand-recap-shown-label { display: none; }
 }
 @media (max-width: 500px) {
   body.gameplay-active .table-shell-header #close-table-button,
@@ -5493,15 +5478,13 @@ body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my
   .hand-recap-button { height: 32px; }
 }
 @media (max-height: 450px) and (orientation: landscape) {
-  .hand-recap-button,
-  .hand-recap-show-cards { height: 28px; min-height: 28px; }
+  .hand-recap-button { height: 28px; min-height: 28px; }
   .hand-recap-meta { line-height: 10px; }
   .hand-recap-summary { line-height: 14px; }
   .hand-recap-card { line-height: 12px; }
 }
 
-.last-hand-title-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-.last-hand-title-actions > button { min-height: 36px; }
+#last-hand-close { min-height: 36px; }
 .replay-outcome {
   flex: 0 0 auto;
   display: grid;
@@ -5523,23 +5506,70 @@ body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my
 .replay-shown-cards { display: flex; align-items: center; gap: 8px; }
 .replay-shown-cards .replay-player-cards { flex: 0 0 auto; }
 
-.show-cards-dialog {
-  box-sizing: border-box;
-  width: min(370px, calc(100vw - 16px));
-  max-height: calc(100dvh - 16px);
-  padding: clamp(12px, 3vw, 20px);
-  overflow: auto;
-  border: 1px solid #728a73;
-  border-radius: 12px;
-  background: #15251e;
-  color: #f2f6e9;
-  box-shadow: 0 20px 60px #0009;
+/* The sharing button sits below the row occupied by primary betting actions. */
+#action-panel > .show-cards-action {
+  display: grid;
+  grid-area: 1 / 2;
+  grid-template-rows: auto minmax(0, 1fr) 44px;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+  padding: 3px 4px 0;
+  color: #f7efd8;
 }
-.show-cards-dialog::backdrop { background: #050c09ce; }
-.show-cards-dialog h2 { margin: 0 0 10px; font-size: 17px; }
-.show-cards-dialog p { margin: 6px 0; font-size: 13px; line-height: 1.45; }
-.show-cards-preview { display: flex; justify-content: center; gap: 6px; }
-.show-cards-preview .mini-card { width: 42px; height: 58px; }
-.show-cards-feedback:empty { margin: 0; }
-.show-cards-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 10px; }
-.show-cards-actions > button { min-height: 40px; }
+.show-cards-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.2;
+}
+#show-cards-countdown {
+  flex: 0 0 auto;
+  color: #ffe09a;
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+}
+#show-cards-hint,
+#show-cards-error {
+  grid-area: 2 / 1;
+  align-self: center;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.25;
+}
+#show-cards-error { color: #ffb8a9; }
+#show-cards-button,
+#show-cards-state {
+  grid-area: 3 / 1;
+  display: grid;
+  place-items: center;
+  padding: 4px 6px;
+  border: 1px solid #e3bf6d;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 850;
+  line-height: 1.15;
+  text-align: center;
+}
+#show-cards-button {
+  min-height: 44px;
+  background: #ffe09a;
+  color: #2d2113;
+}
+#show-cards-button:hover { background: #ffedbc; }
+#show-cards-button[aria-disabled="true"] { opacity: .78; cursor: progress; }
+#show-cards-state {
+  margin: 0;
+  background: #2e3024;
+  color: #ffe09a;
+}
+.seat-cards.is-voluntarily-shown > .mini-card {
+  outline: 1px solid #ac833c;
+  outline-offset: -1px;
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .show-cards-heading { font-size: 11px; }
+  #show-cards-hint, #show-cards-error { font-size: 11px; }
+}

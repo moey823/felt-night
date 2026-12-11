@@ -28,6 +28,7 @@ BLIND_ANNOUNCEMENT_SECONDS = 5
 ELIMINATION_ANNOUNCEMENT_SECONDS = 5
 HAND_COMPLETE_PAUSE_SECONDS = 1.5
 SHOWDOWN_SECONDS = 5
+SHOW_CARDS_SECONDS = 2
 RUNOUT_EXACT_LIMIT = 10000
 DEFAULT_BUY_IN = 10
 DEFAULT_PAYOUT_PERCENTAGES = (60, 25, 15)
@@ -81,7 +82,7 @@ def _integer(value: Any, label: str, minimum: int, maximum: int) -> int:
 def _validated_config(config: Dict[str, Any], base: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if not isinstance(config, dict):
         raise GameError("invalid_config", "Table settings are required.")
-    allowed = {"max_seats", "starting_stack", "small_blind", "big_blind", "level_minutes", "turn_seconds", "runout_seconds", "blind_announcement_seconds", "elimination_announcement_seconds", "showdown_seconds", "uncontested_seconds", "buy_in", "payout_percentages", "rebuy_enabled", "rebuy_max_level"}
+    allowed = {"max_seats", "starting_stack", "small_blind", "big_blind", "level_minutes", "turn_seconds", "runout_seconds", "blind_announcement_seconds", "elimination_announcement_seconds", "showdown_seconds", "uncontested_seconds", "show_cards_seconds", "buy_in", "payout_percentages", "rebuy_enabled", "rebuy_max_level"}
     unknown = set(config) - allowed
     if unknown:
         raise GameError("invalid_config", "Unknown table setting: %s." % sorted(unknown)[0])
@@ -95,6 +96,7 @@ def _validated_config(config: Dict[str, Any], base: Optional[Dict[str, Any]] = N
     values.setdefault("elimination_announcement_seconds", ELIMINATION_ANNOUNCEMENT_SECONDS)
     values.setdefault("showdown_seconds", SHOWDOWN_SECONDS)
     values.setdefault("uncontested_seconds", HAND_COMPLETE_PAUSE_SECONDS)
+    values.setdefault("show_cards_seconds", SHOW_CARDS_SECONDS)
     values.setdefault("buy_in", DEFAULT_BUY_IN)  # Tables saved before configurable play-money buy-ins.
     values.setdefault("payout_percentages", list(DEFAULT_PAYOUT_PERCENTAGES))
     values.setdefault("rebuy_enabled", True)
@@ -129,6 +131,10 @@ def _validated_config(config: Dict[str, Any], base: Optional[Dict[str, Any]] = N
     if (type(uncontested_seconds) not in (int, float) or not 0 <= uncontested_seconds <= 60
             or not math.isfinite(uncontested_seconds)):
         raise GameError("invalid_config", "No-showdown winner hold must be 0 to 60 seconds.")
+    show_cards_seconds = values["show_cards_seconds"]
+    if (type(show_cards_seconds) not in (int, float) or not 1 <= show_cards_seconds <= 60
+            or not math.isfinite(show_cards_seconds)):
+        raise GameError("invalid_config", "Shown cards hold must be 1 to 60 seconds.")
     payout_percentages = values["payout_percentages"]
     if (
         not isinstance(payout_percentages, (list, tuple))
@@ -149,6 +155,7 @@ def _validated_config(config: Dict[str, Any], base: Optional[Dict[str, Any]] = N
         "elimination_announcement_seconds": elimination_announcement,
         "showdown_seconds": showdown_seconds,
         "uncontested_seconds": uncontested_seconds,
+        "show_cards_seconds": show_cards_seconds,
         "buy_in": _integer(values["buy_in"], "Buy-in", 0, MAX_CHIPS),
         "payout_percentages": list(payout_percentages),
         "rebuy_enabled": values["rebuy_enabled"],
@@ -328,6 +335,7 @@ def create_lobby(
             "elimination_announcement_seconds": validated["elimination_announcement_seconds"],
             "showdown_seconds": validated["showdown_seconds"],
             "uncontested_seconds": validated["uncontested_seconds"],
+            "show_cards_seconds": validated["show_cards_seconds"],
             "buy_in": validated["buy_in"],
             "payout_percentages": list(validated["payout_percentages"]),
             "rebuy_enabled": validated["rebuy_enabled"],
@@ -509,7 +517,7 @@ def pause_table(
                 for key in (
                     "turn_deadline", "bot_action_at", "runout_at", "hand_complete_at",
                     "next_hand_at", "showdown_started_at", "showdown_until", "presentation_until",
-                    "blind_transition_until",
+                    "blind_transition_until", "blind_transition_min_until",
                 ):
                     if hand.get(key) is not None:
                         hand[key] += duration
@@ -1825,8 +1833,9 @@ def _apply_due_blinds(
 
     if hand is not None and hand.get("street") == "showdown":
         hand["blind_transition_announced"] = True
+        hand["blind_transition_min_until"] = timestamp + HAND_COMPLETE_PAUSE_SECONDS
         hand["blind_transition_until"] = max(
-            announcement_until, starts_at, timestamp + HAND_COMPLETE_PAUSE_SECONDS,
+            announcement_until, starts_at, hand["blind_transition_min_until"],
         )
         _record_event(
             state, hand, "blind_level_updated",
@@ -1916,6 +1925,10 @@ def advance(state: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any
     """Advance blind clocks, turn timeouts, and the short showdown pause."""
     timestamp = _now(now)
     hand = state.get("hand")
+    last_result = state.get("last_hand_result")
+    if isinstance(last_result, dict):
+        # Older recaps retained a private pair after the hand had been replaced.
+        last_result.pop("showable_cards", None)
     migrated = False
     if state.get("status") == "playing" and isinstance(hand, dict) and hand.get("street") == "showdown":
         paused_at = state.get("paused_at") if state.get("paused", False) else None
@@ -3161,7 +3174,11 @@ def _finish_hand(state: Dict[str, Any], payouts: Dict[str, int], now: float) -> 
     else:
         hand["showdown_started_at"] = None
         hand["showdown_until"] = None
-        hand["hand_complete_at"] = now + state["config"].get("uncontested_seconds", HAND_COMPLETE_PAUSE_SECONDS)
+        if _uncontested_human_winner(state, hand) is not None:
+            duration = state["config"].get("showdown_seconds", SHOWDOWN_SECONDS)
+        else:
+            duration = state["config"].get("uncontested_seconds", HAND_COMPLETE_PAUSE_SECONDS)
+        hand["hand_complete_at"] = now + duration
     hand["next_hand_at"] = hand["hand_complete_at"]
     hand["presentation_until"] = hand["hand_complete_at"]
 
@@ -3362,7 +3379,7 @@ def _settled_hand_result(
     folded = set(hand.get("folded", []))
     contributions = hand.get("contrib", {})
     winners = _public_winners(state, pot_winnings, _public_hand_ranks(showdown))
-    result = {
+    return {
         "number": hand.get("number", state["hand_no"]),
         "winners": winners,
         "showdown": bool(showdown),
@@ -3376,52 +3393,104 @@ def _settled_hand_result(
             for player_id in hand["holes"]
         },
     }
-    if not showdown and len(winners) == 1:
-        winner_id = winners[0]["player_id"]
-        seat = _seat_by_id(state, winner_id)
-        cards = hand["holes"].get(winner_id, [])
-        if seat and not seat.get("is_bot") and winner_id not in folded and len(cards) == 2:
-            result["showable_cards"] = list(cards)
-    return result
 
 
 def _latest_hand_result(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return state.get("last_hand_result") or _settled_hand_result(state, state.get("hand"))
 
 
-def show_cards(state: Dict[str, Any], actor_id: str, expected_hand: int) -> Dict[str, Any]:
-    """Reveal only the winner's cards from the latest uncontested settlement."""
+def _uncontested_human_winner(state: Dict[str, Any], hand: Dict[str, Any]) -> Optional[str]:
+    if hand.get("street") != "showdown" or hand.get("showdown") or not hand.get("payouts"):
+        return None
+    winners = [player_id for player_id, amount in hand.get("pot_winnings", {}).items()
+               if type(amount) is int and amount > 0]
+    if len(winners) != 1:
+        return None
+    player_id = winners[0]
+    seat = _seat_by_id(state, player_id)
+    if (seat is None or seat.get("is_bot") or player_id in hand["folded"]
+            or len(hand["holes"].get(player_id, [])) != 2):
+        return None
+    return player_id
+
+
+def _shift_queued_result_holds(
+    state: Dict[str, Any], hand: Dict[str, Any], old_end: float, new_end: float,
+) -> None:
+    """Move windows scheduled after the result and preserve their lengths."""
+    delta = new_end - old_end
+    old_queue_end = old_end
+    for key in ("elimination_announcement", "rebuy_announcement", "blind_announcement"):
+        announcement = state.get(key)
+        if isinstance(announcement, dict):
+            start = _deadline_number(announcement.get("starts_at"))
+            until = _deadline_number(announcement.get("until"))
+            if start is not None and start >= old_end and until is not None:
+                old_queue_end = max(old_queue_end, until)
+                announcement["starts_at"] = start + delta
+                announcement["until"] = until + delta
+    # A blind transition can also have a minimum hold of its own. Keep that
+    # deadline when it extends beyond the queued result and announcements.
+    transition = _deadline_number(hand.get("blind_transition_until"))
+    if transition is not None and transition <= old_queue_end:
+        shifted = transition + delta
+        minimum = _deadline_number(hand.get("blind_transition_min_until"))
+        hand["blind_transition_until"] = max(shifted, minimum) if minimum is not None else shifted
+
+    current_hand_id = _hand_id(state, hand)
+    for offer in _pending_rebuy_offers(state):
+        offered_at = _deadline_number(offer.get("offered_at"))
+        if offer.get("hand_id") == current_hand_id and offered_at is not None and offered_at >= old_end:
+            for key in ("offered_at", "expires_at", "bot_decision_at"):
+                deadline = _deadline_number(offer.get(key))
+                if deadline is not None:
+                    offer[key] = deadline + delta
+
+
+def show_cards(
+    state: Dict[str, Any], actor_id: str, expected_hand: int, now: float,
+) -> Dict[str, Any]:
+    """Reveal the uncontested winner's cards before that hand's decision window ends."""
     if type(expected_hand) is not int or expected_hand < 1:
         raise GameError("invalid_expected_hand", "Choose a completed hand.")
     if state.get("status") != "playing":
         raise GameError("table_not_playing", "Cards can only be shown during a running tournament.", 409)
     if state.get("paused", False):
         raise GameError("table_paused", "Cards cannot be shown while the tournament is paused.", 409)
+
+    hand = state.get("hand")
     result = _latest_hand_result(state)
-    if result is None or result["number"] != expected_hand:
+    if (not hand or hand["street"] != "showdown" or state["hand_no"] != expected_hand
+            or hand.get("number", expected_hand) != expected_hand
+            or result is None or result["number"] != expected_hand):
         raise GameError("stale_hand", "That hand has moved on. Refresh the table.", 409)
-    if result["showdown"] or len(result["winners"]) != 1:
+
+    winner_id = _uncontested_human_winner(state, hand)
+    if winner_id is None:
         raise GameError("cards_not_showable", "Only an uncontested winner can show their cards.", 409)
-    winner = result["winners"][0]
-    if winner["player_id"] != actor_id:
+    if winner_id != actor_id:
         raise GameError("cards_not_showable", "Only the winner can show their cards.", 403)
+    deadline = _deadline_number(hand.get("hand_complete_at"))
+    if deadline is None or now >= deadline:
+        raise GameError("cards_not_showable", "The chance to show cards has ended.", 409)
     if "shown_cards" in result:
         return state
-    if "showable_cards" not in result:
-        raise GameError("cards_not_showable", "Cards are unavailable to show for this hand.", 409)
 
-    cards = result.pop("showable_cards")
+    cards = list(hand["holes"][actor_id])
+    result.pop("showable_cards", None)
     result["shown_cards"] = cards
     state["last_hand_result"] = result
-    hand = state["hand"]
-    if state["hand_no"] == expected_hand and hand["street"] == "showdown":
-        hand.setdefault("revealed", []).append({"player_id": actor_id, "cards": list(cards)})
+    hand.setdefault("revealed", []).append({"player_id": actor_id, "cards": list(cards)})
+    reveal_until = now + state["config"].get("show_cards_seconds", SHOW_CARDS_SECONDS)
+    hand["hand_complete_at"] = reveal_until
+    _shift_queued_result_holds(state, hand, deadline, reveal_until)
+    _refresh_presentation_deadline(state, hand)
     _bump(state)
     return state
 
 
 def _public_last_hand_result(
-    state: Dict[str, Any], viewer_id: Optional[str],
+    state: Dict[str, Any], viewer_id: Optional[str], now: float,
 ) -> Optional[Dict[str, Any]]:
     result = _latest_hand_result(state)
     if result is None:
@@ -3429,14 +3498,19 @@ def _public_last_hand_result(
 
     viewer = result["player_results"].get(viewer_id)
     viewer = dict(viewer) if viewer is not None else None
+    hand = state.get("hand")
+    deadline = _deadline_number(hand.get("hand_complete_at")) if hand else None
     if (
         viewer is not None
         and state.get("status") == "playing"
         and not state.get("paused", False)
-        and "showable_cards" in result
-        and result["winners"][0]["player_id"] == viewer_id
+        and "shown_cards" not in result
+        and hand
+        and result["number"] == hand.get("number", state["hand_no"]) == state["hand_no"]
+        and deadline is not None and now < deadline
+        and _uncontested_human_winner(state, hand) == viewer_id
     ):
-        viewer["showable_cards"] = list(result["showable_cards"])
+        viewer["showable_cards"] = list(hand["holes"][viewer_id])
     public = {
         "number": result["number"],
         "winners": [dict(winner) for winner in result["winners"]],
@@ -3584,6 +3658,7 @@ def public_view(state: Dict[str, Any], viewer_id: Optional[str]) -> Dict[str, An
             "elimination_announcement_seconds": state["config"].get("elimination_announcement_seconds", ELIMINATION_ANNOUNCEMENT_SECONDS),
             "showdown_seconds": state["config"].get("showdown_seconds", SHOWDOWN_SECONDS),
             "uncontested_seconds": state["config"].get("uncontested_seconds", HAND_COMPLETE_PAUSE_SECONDS),
+            "show_cards_seconds": state["config"].get("show_cards_seconds", SHOW_CARDS_SECONDS),
             "buy_in": state["config"].get("buy_in", DEFAULT_BUY_IN),
             "payout_percentages": list(state["config"].get("payout_percentages", DEFAULT_PAYOUT_PERCENTAGES)),
             "rebuy_enabled": state.get("rebuy_enabled") is True,
@@ -3675,7 +3750,7 @@ def public_view(state: Dict[str, Any], viewer_id: Optional[str]) -> Dict[str, An
         "showdown": showdown_rows,
         "hand_ranks": hand_ranks,
         "winners": winners,
-        "last_hand_result": _public_last_hand_result(state, viewer_id),
+        "last_hand_result": _public_last_hand_result(state, viewer_id, timestamp),
         "pots": list(hand.get("pots", [])) if hand else [],
         "pot_winnings": pot_winnings,
         "payouts": dict(hand.get("payouts", {})) if hand else {},

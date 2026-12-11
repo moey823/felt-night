@@ -167,8 +167,9 @@
             <div class="settings-field"><label for="admin-runout-seconds">All-in street delay (seconds)</label><input id="admin-runout-seconds" name="runout_seconds" type="number" min="1" max="3600" step="any" value="2.5" required></div>
             <div class="settings-field"><label for="admin-blind-announcement-seconds">Blind announcement (seconds)</label><input id="admin-blind-announcement-seconds" name="blind_announcement_seconds" type="number" min="0" max="60" step="1" value="5" required></div>
             <div class="settings-field"><label for="admin-elimination-announcement-seconds">Elimination announcement (seconds)</label><input id="admin-elimination-announcement-seconds" name="elimination_announcement_seconds" type="number" min="0" max="60" step="1" value="5" required></div>
-            <div class="settings-field"><label for="admin-uncontested-seconds">No-showdown winner hold (seconds)</label><input id="admin-uncontested-seconds" name="uncontested_seconds" type="number" min="0" max="60" step="any" value="1.5" required aria-describedby="admin-uncontested-note"><small id="admin-uncontested-note" class="muted">Highlight the winner before the next deal when everyone else folds. Blind and elimination announcements follow this hold.</small></div>
-            <div class="settings-field"><label for="admin-showdown-seconds">Showdown result hold (seconds)</label><input id="admin-showdown-seconds" name="showdown_seconds" type="number" min="0" max="60" step="1" value="5" required></div>
+            <div class="settings-field"><label for="admin-uncontested-seconds">Bot win after folds (seconds)</label><input id="admin-uncontested-seconds" name="uncontested_seconds" type="number" min="0" max="60" step="any" value="1.5" required aria-describedby="admin-uncontested-note"><small id="admin-uncontested-note" class="muted">Highlight a bot that wins after everyone else folds.</small></div>
+            <div class="settings-field"><label for="admin-showdown-seconds">Showdown timer (seconds)</label><input id="admin-showdown-seconds" name="showdown_seconds" type="number" min="0" max="60" step="1" value="5" required aria-describedby="admin-showdown-note"><small id="admin-showdown-note" class="muted">Time to view a showdown or choose to show cards after everyone else folds.</small></div>
+            <div class="settings-field"><label for="admin-show-cards-seconds">Show cards duration (seconds)</label><input id="admin-show-cards-seconds" name="show_cards_seconds" type="number" min="1" max="60" step="any" value="2" required aria-describedby="admin-show-cards-note"><small id="admin-show-cards-note" class="muted">Time to see both cards after the winner presses Show cards, before play continues.</small></div>
             <div class="settings-field"><label for="admin-preflop-bb">Preflop raise presets (big blinds)</label><input id="admin-preflop-bb" name="preflop_bb" type="text" maxlength="80" value="2.5, 3, 4" required aria-describedby="admin-preflop-note"><small id="admin-preflop-note" class="muted">One to five increasing values, from 1 to 200.</small></div>
             <div class="settings-field"><label for="admin-postflop-percent">Postflop raise presets (percent of pot)</label><input id="admin-postflop-percent" name="postflop_percent" type="text" maxlength="80" value="50, 75, 100" required aria-describedby="admin-postflop-note"><small id="admin-postflop-note" class="muted">One to five increasing values, from 1 to 1000.</small></div>
           </div>
@@ -309,7 +310,7 @@
                       <span class="hand-recap-meta">
                         <span id="hand-recap-number"></span><span id="hand-recap-number-short" class="hand-recap-compact"></span>
                         <span class="hand-recap-compact hand-recap-winner-name"><span id="hand-recap-first-winner"></span><span id="hand-recap-other-winners"></span></span>
-                        <span class="hand-recap-link"><span class="hand-recap-replay-label">Replay <span class="hand-recap-link-arrow" aria-hidden="true">↗</span></span><span class="hand-recap-compact hand-recap-show-label">Replay / Show</span></span>
+                        <span class="hand-recap-link">Replay <span class="hand-recap-link-arrow" aria-hidden="true">↗</span></span>
                       </span>
                       <span class="hand-recap-summary">
                         <strong id="hand-recap-outcome"><span id="hand-recap-full-outcome"></span><span id="hand-recap-short-outcome" class="hand-recap-compact"></span></strong>
@@ -317,7 +318,6 @@
                       </span>
                       <span id="hand-recap-shown" class="hand-recap-shown" hidden></span>
                     </button>
-                    <button id="hand-recap-show-cards" class="button button-outline button-small hand-recap-show-cards" type="button" aria-haspopup="dialog" aria-controls="show-cards-dialog" hidden>Show cards</button>
                   </div>
                   <span id="hand-recap-announcement" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></span>
                 </div>
@@ -374,9 +374,19 @@
                   <div id="chip-layer" class="chip-layer" aria-hidden="true"></div>
                 </div>
                 <section id="action-panel" class="action-panel" aria-labelledby="action-title" hidden>
-                  <h3 id="action-title" class="visually-hidden">Betting actions</h3>
+                  <h3 id="action-title" class="visually-hidden" tabindex="-1">Table actions</h3>
                   <div id="reaction-shortcuts" class="reaction-shortcuts" role="group" aria-label="Your table reaction shortcuts" hidden></div>
                   <div id="action-controls" class="action-controls"></div>
+                  <div id="show-cards-action" class="show-cards-action" role="group" aria-labelledby="show-cards-title" hidden>
+                    <div class="show-cards-heading">
+                      <strong id="show-cards-title"></strong>
+                      <span id="show-cards-countdown" role="timer" aria-live="off"></span>
+                    </div>
+                    <p id="show-cards-hint">Both cards go to the table and saved replay. Private if skipped.</p>
+                    <p id="show-cards-error" role="status" hidden></p>
+                    <button id="show-cards-button" class="button button-primary" type="button" aria-describedby="show-cards-hint show-cards-countdown">Show cards</button>
+                    <p id="show-cards-state" tabindex="-1" role="status" hidden></p>
+                  </div>
                   <p id="action-finished-status" class="action-finished-status" role="status" hidden></p>
                 </section>
                 <div id="paused-banner" class="host-pause-cover" role="status" aria-live="polite" hidden>
@@ -555,10 +565,7 @@
                 <div class="last-hand-shell">
                   <div class="section-heading compact">
                     <div><div class="panel-kicker">PREVIOUS HAND</div><h2 id="last-hand-title">Last hand</h2></div>
-                    <div class="last-hand-title-actions">
-                      <button id="last-hand-show-cards" class="button button-outline button-small" type="button" aria-haspopup="dialog" aria-controls="show-cards-dialog" hidden>Show cards</button>
-                      <button id="last-hand-close" class="button button-quiet button-small" type="button">Close</button>
-                    </div>
+                    <button id="last-hand-close" class="button button-quiet button-small" type="button">Close</button>
                   </div>
                   <div id="last-hand-street" class="last-hand-street" aria-live="polite">Preflop</div>
                   <div id="last-hand-content" class="last-hand-content replay-table" role="group" aria-label="Previous hand table"></div>
@@ -574,16 +581,6 @@
                 </div>
               </dialog>
 
-              <dialog id="show-cards-dialog" class="show-cards-dialog" aria-labelledby="show-cards-title" aria-describedby="show-cards-description">
-                <h2 id="show-cards-title"></h2>
-                <div id="show-cards-preview" class="show-cards-preview" role="group" aria-label="Your cards from the completed hand"></div>
-                <p id="show-cards-description">Everyone at this table will see these two cards. They will also be visible in the saved hand replay.</p>
-                <p id="show-cards-feedback" class="show-cards-feedback" role="status" aria-live="polite"></p>
-                <div class="show-cards-actions">
-                  <button id="show-cards-cancel" class="button button-quiet button-small" type="button" autofocus>Keep cards private</button>
-                  <button id="show-cards-confirm" class="button button-primary button-small" type="button">Show both cards</button>
-                </div>
-              </dialog>
             </div>
           </section>
         </div>
