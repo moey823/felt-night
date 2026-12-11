@@ -112,7 +112,10 @@ export default async function actionPacing([tablePage, adminPage], sleep, roomPa
     document.querySelector("#admin-config-form").requestSubmit();
   });
   await wait(adminPage, () => /saved/i.test(document.querySelector("#admin-config-status")?.textContent || ""));
+  await ev(adminPage, () => { window.actionPacingBeforeReload = true; });
   await adminPage.reload();
+  await wait(adminPage, () => !window.actionPacingBeforeReload && Boolean(document.querySelector("#admin-panel")));
+  await openAdminFixture(adminPage);
   await wait(adminPage, () => document.querySelector("#admin-uncontested-seconds")?.value === "8.25");
 
   const host = players[0], guest = players[1];
@@ -122,11 +125,19 @@ export default async function actionPacing([tablePage, adminPage], sleep, roomPa
   });
   const path="/tables/"+table.id;
   await request(path+"/join",guest,{});
-  await signIn(tablePage,host);
-  await openTable(tablePage,table.name,table.id);
   let current=await request(path+"/start",host,{});
   const byId=new Map(players.map(p=>[p.player.id,p]));
   const actor=byId.get(current.actor_id);
+  await signIn(tablePage,actor);
+  await openTable(tablePage,table.name,table.id);
+  assert(await ev(tablePage, () => document.querySelector("#hand-recap")?.hidden &&
+    !document.querySelector("#hand-recap-announcement")?.textContent), "First deal showed a hand result");
+  await ev(tablePage, () => {
+    window.resultAnnouncements = [];
+    const region = document.querySelector("#hand-recap-announcement");
+    new MutationObserver(() => window.resultAnnouncements.push(region.textContent))
+      .observe(region, {childList:true});
+  });
   current=await request(path+"/action",actor,{action:"raise",amount:80,
     expected_hand:current.hand_no,expected_turn_version:current.turn_version});
   const raiserId=actor.player.id, turnId=current.actor_id;
@@ -164,6 +175,10 @@ export default async function actionPacing([tablePage, adminPage], sleep, roomPa
       "Player action/turn layout "+width+"x"+height+" "+JSON.stringify(layout));
     await tablePage.screenshot("action-"+width+"x"+height);
   }
+  const beforeRecap=await ev(tablePage,()=>{
+    const header=document.querySelector(".table-shell-header");
+    return {headerHeight:header.getBoundingClientRect().height, feltTop:document.querySelector("#felt").getBoundingClientRect().top};
+  });
   current=await request(path,host);
   const folding=byId.get(current.actor_id);
   current=await request(path+"/action",folding,{action:"fold",
@@ -183,6 +198,39 @@ export default async function actionPacing([tablePage, adminPage], sleep, roomPa
   });
   assert(winner.outline==="rgb(255, 217, 121)" && winner.amount.includes("Won") && winner.turn===0,
     "Winner highlight failed "+JSON.stringify(winner));
+  const centerResult=await wait(tablePage,()=>{
+    const street=document.querySelector("#street-label");
+    const line=street.querySelector(".street-label-result");
+    if (street.dataset.holdResult!=="You won" || !line?.offsetWidth) return null;
+    return {street:street.textContent,countdown:street.dataset.holdLabel,
+      accessible:street.getAttribute("aria-label"),height:street.offsetHeight,
+      normalLabelHidden:getComputedStyle(street.querySelector(".street-label-text")).display==="none",
+      color:getComputedStyle(line).color};
+  });
+  assert(centerResult.street==="SHOWDOWN" && centerResult.countdown.startsWith("Next hand") &&
+    centerResult.accessible.includes("SHOWDOWN. You won. Next hand") && centerResult.height===28 &&
+    centerResult.normalLabelHidden && centerResult.color==="rgb(255, 217, 121)",
+    "Winner line did not replace only the visible street during the hold "+JSON.stringify(centerResult));
+  await wait(tablePage,()=>!document.querySelector("#hand-recap")?.hidden &&
+    document.querySelector("#hand-recap-number")?.textContent === "Hand #1");
+  const recap=await ev(tablePage,()=>{
+    const header=document.querySelector(".table-shell-header");
+    const button=document.querySelector("#hand-recap-button");
+    const rect=button.getBoundingClientRect();
+    return {
+      headerHeight:header.getBoundingClientRect().height,
+      feltTop:document.querySelector("#felt").getBoundingClientRect().top,
+      buttonBottom:rect.bottom,
+      headerBottom:header.getBoundingClientRect().bottom,
+      hitTarget:document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)?.closest("button")===button,
+      outcome:document.querySelector("#hand-recap-full-outcome")?.textContent,
+      winners:document.querySelector("#hand-recap-winners")?.textContent,
+    };
+  });
+  assert(recap.headerHeight===beforeRecap.headerHeight && recap.feltTop===beforeRecap.feltTop &&
+    recap.buttonBottom<=recap.headerBottom && recap.hitTarget, "Result moved or crossed the table header "+JSON.stringify(recap));
+  assert(recap.outcome==="You won +20 net" && recap.winners.includes(current.winners[0].name+" won 40 chips") &&
+    recap.winners.includes("Everyone else folded"), "Result confused net chips and pot winnings "+JSON.stringify(recap));
   await tablePage.screenshot("uncontested-winner");
   // Changing the global setting must not shorten the hold already in progress.
   const admin=await newSession("/login",{username:"admin",password:'test-admin-password'});
@@ -197,5 +245,131 @@ export default async function actionPacing([tablePage, adminPage], sleep, roomPa
     })();
     return centerHidden&&!document.querySelector(".seat-card.is-hand-winner");
   });
-  console.log("Action clarity, six viewport layouts, turn/winner rings, admin persistence and exact winner-hold redeal passed.");
+  await wait(tablePage,()=>document.querySelector("#hand-recap-number")?.textContent==="Last hand #1");
+  assert(await ev(tablePage,()=>!document.querySelector("#street-label").dataset.holdResult),
+    "Center winner line outlived the result hold");
+  assert(await ev(tablePage,()=>window.resultAnnouncements.length===1 &&
+    /Hand #1.*You won/.test(window.resultAnnouncements[0])), "The same settled hand was announced again at the next deal");
+
+  await request(path+"/pause",host,{paused:true});
+  await wait(tablePage,()=>document.querySelector("#hand-recap").hidden && !document.querySelector("#paused-banner").hidden);
+  await request(path+"/pause",host,{paused:false});
+  await wait(tablePage,()=>!document.querySelector("#hand-recap").hidden && document.querySelector("#paused-banner").hidden);
+
+  const actorView=await request(path,actor);
+  const privateCards=actorView.last_hand_result.viewer.showable_cards;
+  assert(privateCards.length===2 && !actorView.last_hand_result.shown_cards, "No private reveal option after redeal");
+  await tablePage.resize(1440,900);
+  await wait(tablePage,()=>Boolean(document.querySelector("#hand-recap-show-cards")?.offsetWidth));
+  await ev(tablePage,()=>document.querySelector("#hand-recap-show-cards").click());
+  await wait(tablePage,()=> document.querySelector("#show-cards-dialog")?.open &&
+    document.querySelector("#show-cards-preview")?.children.length===2 &&
+    document.querySelector("#show-cards-title")?.textContent.includes("hand #1") &&
+    document.activeElement?.id==="show-cards-cancel");
+  await tablePage.pressEscape();
+  await wait(tablePage,()=>!document.querySelector("#show-cards-dialog")?.open &&
+    document.activeElement?.id==="hand-recap-show-cards");
+  assert(!(await request(path,folding)).last_hand_result.shown_cards,
+    "Cancel publicly revealed an uncontested winner's cards");
+
+  await tablePage.resize(320,568);
+  await wait(tablePage,()=>!document.querySelector("#hand-recap-show-cards")?.offsetWidth);
+  await ev(tablePage,()=>document.querySelector("#hand-recap-button").click());
+  await wait(tablePage,()=>document.querySelector("#last-hand-dialog")?.open &&
+    document.querySelector("#last-hand-street")?.textContent.startsWith("Hand 1") &&
+    document.querySelector(".replay-your-result")?.textContent.includes("+20 chips net") &&
+    Boolean(document.querySelector("#last-hand-show-cards")?.offsetWidth));
+  await ev(tablePage,()=>document.querySelector("#last-hand-show-cards").click());
+  await wait(tablePage,()=>document.querySelector("#show-cards-dialog")?.open);
+  await tablePage.screenshot("reveal-confirm-320x568");
+  await ev(tablePage,()=>document.querySelector("#show-cards-confirm").click());
+  await wait(tablePage,()=>!document.querySelector("#show-cards-dialog")?.open &&
+    document.querySelector(".replay-shown-cards")?.textContent.includes("hand #1") &&
+    document.querySelectorAll(".replay-shown-cards .mini-card").length===2);
+  const otherView=await request(path,folding);
+  assert(otherView.hand_no===2 && JSON.stringify(otherView.last_hand_result.shown_cards)===JSON.stringify(privateCards),
+    "Reveal did not publish exactly the previous hand's cards during the next deal");
+  await tablePage.pressEscape();
+  await wait(tablePage,()=>!document.querySelector("#last-hand-dialog")?.open &&
+    document.activeElement?.id==="hand-recap-button");
+  async function assertCompactOutcome(page, selector, expected) {
+    const layout = await ev(page, query => {
+      const shown = document.querySelector("#hand-recap-shown").getBoundingClientRect();
+      const winner = document.querySelector("#hand-recap-first-winner");
+      const number = document.querySelector("#hand-recap-number-short");
+      const outcome = document.querySelector(query);
+      const range = document.createRange();
+      range.selectNodeContents(outcome);
+      const text = range.getBoundingClientRect();
+      return {
+        text:outcome.textContent, winner:winner.offsetWidth, label:number.textContent,
+        labelFits:number.scrollWidth<=number.clientWidth+1,
+        textFits:shown.width>0 && text.right<=shown.left && text.bottom<=shown.bottom+1,
+      };
+    }, selector);
+    assert(layout.text===expected && layout.winner>=16 && layout.label==="Last #1" &&
+      layout.labelFits && layout.textFits, "Compact result text or shown cards clipped "+JSON.stringify(layout));
+  }
+  await assertCompactOutcome(tablePage,"#hand-recap-short-outcome","You won +20");
+  await tablePage.screenshot("result-after-redeal-320x568");
+
+  await ev(adminPage,id=>location.assign("/poker/table?table="+encodeURIComponent(id)),table.id);
+  await adminPage.resize(320,568);
+  const spectator=await wait(adminPage,()=>{
+    if (document.querySelector("#hand-recap")?.hidden || document.querySelectorAll("#hand-recap-shown .hand-recap-card").length!==2) return null;
+    const button=document.querySelector("#hand-recap-button");
+    const header=document.querySelector(".table-shell-header").getBoundingClientRect();
+    const owner=button.getBoundingClientRect();
+    const cards=document.querySelector("#hand-recap-shown").getBoundingClientRect();
+    return {label:document.querySelector("#hand-recap-number").textContent,isPlayer:!document.querySelector("#hand-recap-outcome").hidden,
+      canShow:Boolean(document.querySelector("#hand-recap-show-cards").offsetWidth), fits:owner.bottom<=header.bottom &&
+        cards.left>=owner.left && cards.right<=owner.right && cards.top>=owner.top && cards.bottom<=owner.bottom &&
+        document.documentElement.scrollWidth<=innerWidth};
+  });
+  assert(spectator.label==="Last hand #1" && !spectator.isPlayer && !spectator.canShow && spectator.fits,
+    "Small phone did not fit the spectator's previous hand and shown cards "+JSON.stringify(spectator));
+  await assertCompactOutcome(adminPage,"#hand-recap-pot-summary","Won 40 chips");
+  await adminPage.screenshot("spectator-shown-cards-320x568");
+  await adminPage.reload();
+  await wait(adminPage,()=>!document.querySelector("#hand-recap")?.hidden &&
+    document.querySelector("#hand-recap-number")?.textContent==="Last hand #1" &&
+    document.querySelectorAll("#hand-recap-shown .hand-recap-card").length===2);
+  await ev(adminPage,()=>document.querySelector("#hand-recap-button").click());
+  await wait(adminPage,()=>document.querySelector("#last-hand-dialog")?.open &&
+    document.querySelectorAll(".replay-shown-cards .mini-card").length===2 &&
+    document.querySelector("#last-hand-show-cards")?.hidden);
+  await adminPage.pressEscape();
+  await ev(adminPage,()=>{
+    document.querySelector("#table-menu").open=true;
+    document.querySelector("#table-logout-button").click();
+  });
+  await signIn(adminPage,folding);
+  await ev(adminPage,id=>location.assign("/poker/table?table="+encodeURIComponent(id)),table.id);
+  await wait(adminPage,()=>document.querySelector("#hand-recap-short-outcome")?.textContent==="You folded −20" &&
+    document.querySelectorAll("#hand-recap-shown .hand-recap-card").length===2);
+  await assertCompactOutcome(adminPage,"#hand-recap-short-outcome","You folded −20");
+  await adminPage.screenshot("folder-shown-cards-320x568");
+
+  async function finishByFold(handNumber) {
+    const live=await until(async()=>{
+      const view=await request(path,host);
+      return view.hand_no===handNumber && view.actor_id && view;
+    },"hand "+handNumber+" live betting");
+    await request(path+"/action",byId.get(live.actor_id),{
+      action:"fold",expected_hand:handNumber,expected_turn_version:live.turn_version,
+    });
+  }
+  await finishByFold(2);
+  await tablePage.resize(1440,900);
+  await wait(tablePage,()=>document.querySelector("#hand-recap-number")?.textContent.includes("#2") &&
+    Boolean(document.querySelector("#hand-recap-show-cards")?.offsetWidth));
+  await ev(tablePage,()=>document.querySelector("#hand-recap-show-cards").click());
+  await wait(tablePage,()=>document.querySelector("#show-cards-title")?.textContent.includes("hand #2") &&
+    document.querySelector("#show-cards-dialog")?.open);
+  await finishByFold(3);
+  await wait(tablePage,()=>document.querySelector("#hand-recap-number")?.textContent.includes("#3") &&
+    !document.querySelector("#show-cards-dialog")?.open &&
+    !document.querySelector("#show-cards-preview")?.children.length);
+  assert(!(await request(path,host)).last_hand_result.shown_cards, "A newer settlement caused a stale reveal");
+  console.log("Action clarity, six layouts, exact winner hold, persistent recaps, and confirmed previous-hand reveal passed.");
 }

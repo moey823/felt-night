@@ -136,6 +136,24 @@ async function makePage() {
       }
       await send('Input.dispatchMouseEvent', {type:'mouseReleased',x:endX,y:endY,button:'left',buttons:0,clickCount:1});
     },
+    async touchDragAt(startX, startY, endX, endY) {
+      await send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+      try {
+        await send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:startX,y:startY}]});
+        for (let step=1;step<=12;step++) {
+          await send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[
+            {x:startX+(endX-startX)*step/12,y:startY+(endY-startY)*step/12},
+          ]});
+        }
+      } finally {
+        await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+        await send('Emulation.setTouchEmulationEnabled',{enabled:false});
+      }
+    },
+    async pressKey(key, windowsVirtualKeyCode) {
+      await send('Input.dispatchKeyEvent',{type:'keyDown',key,code:key,windowsVirtualKeyCode});
+      await send('Input.dispatchKeyEvent',{type:'keyUp',key,code:key,windowsVirtualKeyCode});
+    },
     async screenshot(name) {
       if(!process.env.QA_SCREEN_DIR) return;
       const {data} = await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});

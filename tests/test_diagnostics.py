@@ -139,6 +139,10 @@ class DiagnosticTests(unittest.TestCase):
             "/poker/api/tables/{id}/action",
         )
         self.assertEqual(
+            server._diagnostic_route("/poker/api/tables/%s/show-cards" % table_id),
+            "/poker/api/tables/{id}/show-cards",
+        )
+        self.assertEqual(
             server._diagnostic_route("/private/PRIVATE_PATH?token=PRIVATE_QUERY"),
             "unmatched",
         )

@@ -434,6 +434,19 @@ def sync_state(conn, state, now):
                 revealed_json, before, after,
             ),
         )
+    # A voluntary reveal can arrive after the next deal replaced the hand.
+    last_result = state.get("last_hand_result")
+    if last_result and last_result.get("shown_cards") and last_result["number"] < number:
+        conn.execute(
+            """UPDATE hand_history_players SET revealed_cards_json=?
+               WHERE player_id=? AND revealed_cards_json IS NULL
+                 AND hand_id=(SELECT hand_id FROM hand_history
+                              WHERE table_id=? AND number=? AND ended IS NOT NULL)""",
+            (
+                _dumps(last_result["shown_cards"]), last_result["winners"][0]["player_id"],
+                table_id, last_result["number"],
+            ),
+        )
     for item in state.get("elimination_order", []):
         if not isinstance(item, dict) or not item.get("player_id"):
             continue
@@ -1180,7 +1193,7 @@ def last_completed_hand(conn, table_id, viewer_player_id, hand_number=None):
         and item["amount"] > 0
     ]
 
-    return {
+    replay = {
         "id": row["hand_id"],
         "number": row["number"],
         "board": board,
@@ -1199,3 +1212,12 @@ def last_completed_hand(conn, table_id, viewer_player_id, hand_number=None):
         "next_hand_number": newer,
         "history_count": history_count,
     }
+    if not result.get("showdown") and len(winners) == 1:
+        winner_id = winners[0]["player_id"]
+        shown_cards = next((
+            _safe_card_list(_loads(item["revealed_cards_json"], []), (2,))
+            for item in player_rows if item["player_id"] == winner_id
+        ), [])
+        if shown_cards:
+            replay["shown_cards"] = shown_cards
+    return replay

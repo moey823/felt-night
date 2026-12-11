@@ -159,11 +159,13 @@
       tableId: "",
       playerId: "",
       hand: null,
+      result: null,
       streetIndex: 0,
       loading: false,
       error: "",
       trigger: null
     },
+    handReveal: null,
     raiseDraftKey: "",
     raiseDraftValue: null,
     tableFx: {
@@ -1637,7 +1639,221 @@
       number(state.tableView.hand_no, 0) > 0);
     trigger.hidden = !ready;
     trigger.disabled = !ready;
-    trigger.setAttribute("aria-expanded", String(Boolean(byId("last-hand-dialog") && byId("last-hand-dialog").open)));
+    var expanded = String(byId("last-hand-dialog").open);
+    trigger.setAttribute("aria-expanded", expanded);
+    byId("hand-recap-button").setAttribute("aria-expanded", expanded);
+  }
+
+  function lastHandResult(view) {
+    var result = view && view.last_hand_result;
+    return result && Number.isInteger(result.number) && result.number > 0 &&
+      Array.isArray(result.winners) && result.winners.length ? result : null;
+  }
+
+  function personalHandResult(result) {
+    if (!result || !result.viewer) return null;
+    var playerId = state.player && state.player.id;
+    var won = result.winners.some(function (winner) { return winner.player_id === playerId; });
+    var net = number(result.viewer.net, 0);
+    var label = "You lost";
+    if (result.viewer.folded) label = "You folded";
+    else if (won && result.split && !result.multiple_pots) label = "You split";
+    else if (won && net < 0) label = "You won a pot";
+    else if (won) label = "You won";
+    var sign = net > 0 ? "+" : net < 0 ? "−" : "";
+    return { label: label, amount: sign + chips(Math.abs(net)), shortAmount: sign + compactRecapChips(Math.abs(net)), won: won };
+  }
+
+  function compactRecapChips(value) {
+    if (value < 10000) return chips(value);
+    return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
+  }
+
+  function handResultKind(result) {
+    if (!result.showdown) return "Everyone else folded";
+    if (result.multiple_pots) return result.split ? "Split pot and side pots" : "Main and side pots";
+    return result.split ? "Split pot" : "";
+  }
+
+  function handResultWinners(result) {
+    return result.winners.map(function (winner) {
+      var rank = winner.rank || winner.hand_name;
+      return (winner.name || "Player") + " won " + chips(winner.amount) + " chips" + (rank ? " with " + rank : "");
+    }).join(" · ");
+  }
+
+  function shownHandCards(result) {
+    var cards = cardArray(result && result.shown_cards);
+    return cards.length === 2 ? cards : [];
+  }
+
+  function handRecapShownMarkup(cards) {
+    return cards.map(function (card) {
+      var info = cardInfo(card);
+      var suit = cardSuit(info.suit);
+      var rank = String(info.rank).toUpperCase();
+      return '<span class="hand-recap-card suit-' + esc(suit.name) + '" aria-hidden="true">' +
+        esc(rank + suit.symbol) + '</span>';
+    }).join("");
+  }
+
+  function handCardDescription(cards) {
+    return cards.map(function (card) {
+      var info = cardInfo(card);
+      return info.rank + " of " + cardSuit(info.suit).name;
+    }).join(" and ");
+  }
+
+  function renderLastHandRecap(view) {
+    var recap = byId("hand-recap");
+    var button = byId("hand-recap-button");
+    var announcer = byId("hand-recap-announcement");
+    var result = lastHandResult(view);
+    var cards = shownHandCards(result);
+    var visible = Boolean(result && !view.paused);
+    var hadFocus = document.activeElement === button;
+    recap.hidden = !visible;
+    if (!visible && hadFocus) focusTableControl("table-menu");
+    if (visible) {
+      var key = [view.id, state.player && state.player.id, result.number].join(":");
+      var label = (number(view.hand_no, 0) > result.number ? "Last hand #" : "Hand #") + result.number;
+      var cardsKey = cards.join(",");
+      var canShow = String(Boolean(currentShowableCards(view, result.number).length));
+      if (button.dataset.resultKey !== key || button.dataset.handLabel !== label ||
+          button.dataset.cards !== cardsKey || button.dataset.canShow !== canShow) {
+        var personal = personalHandResult(result);
+        var headline = personal ? personal.label + " " + personal.amount + " net" : "";
+        var winners = handResultWinners(result);
+        var details = [winners, handResultKind(result)].filter(Boolean).join(" · ");
+        var verdict = personal ? personal.label + ". Net change " + personal.amount + " chips. " : "";
+        var reveal = cards.length ? (result.winners[0].name || "The winner") + " showed " +
+          handCardDescription(cards) + " from hand #" + result.number + "." : "";
+        var description = verdict + details + ".";
+        var shown = byId("hand-recap-shown");
+        var winnerCount = result.winners.length;
+        var total = result.winners.reduce(function (sum, winner) { return sum + winner.amount; }, 0);
+        var potLabel = winnerCount === 1 ? "Won" : (result.split && !result.multiple_pots ? "Split" : "Paid");
+        byId("hand-recap-number").textContent = label;
+        byId("hand-recap-number-short").textContent = (number(view.hand_no, 0) > result.number ? "Last #" : "#") + result.number;
+        byId("hand-recap-first-winner").textContent = result.winners[0].name || "Player";
+        byId("hand-recap-other-winners").textContent = winnerCount > 1 ? "+" + (winnerCount - 1) : "";
+        byId("hand-recap-full-outcome").textContent = headline;
+        byId("hand-recap-short-outcome").textContent = personal ? personal.label + " " + personal.shortAmount : "";
+        byId("hand-recap-outcome").hidden = !personal;
+        byId("hand-recap-winners").textContent = details;
+        byId("hand-recap-pot-summary").textContent = potLabel + " " + compactRecapChips(total) + " chips";
+        byId("hand-recap-pot-summary").hidden = Boolean(personal);
+        shown.hidden = !cards.length;
+        shown.innerHTML = cards.length ? '<span class="hand-recap-shown-label">Shown</span>' + handRecapShownMarkup(cards) : "";
+        button.dataset.won = String(Boolean(personal && personal.won));
+        button.dataset.resultKey = key;
+        button.dataset.handLabel = label;
+        button.dataset.cards = cardsKey;
+        button.dataset.canShow = canShow;
+        button.title = label + " · " + description + (reveal ? " " + reveal : "");
+        var action = canShow === "true" ? ", replay or show cards. " : ", replay. ";
+        button.setAttribute("aria-label", label + action + description + (reveal ? " " + reveal : ""));
+        if (announcer.dataset.resultKey !== key) {
+          announcer.dataset.resultKey = key;
+          announcer.dataset.cards = cardsKey;
+          announcer.textContent = "Hand #" + result.number + ". " + description + (reveal ? " " + reveal : "");
+        } else if (reveal && announcer.dataset.cards !== cardsKey) {
+          announcer.dataset.cards = cardsKey;
+          announcer.textContent = reveal;
+        }
+      }
+    }
+    syncHandRevealControls(view);
+    var replay = state.lastHandReplay;
+    if (cards.length && replay.hand && replay.hand.number === result.number &&
+        replay.tableId === view.id && !shownHandCards(replay.hand).length) {
+      replay.hand.shown_cards = cards;
+      renderLastHandReplay();
+    }
+  }
+
+  function currentShowableCards(view, handNumber) {
+    var result = lastHandResult(view);
+    if (!result || result.number !== handNumber || view.paused || result.showdown) return [];
+    var cards = cardArray(result.viewer && result.viewer.showable_cards);
+    return cards.length === 2 ? cards : [];
+  }
+
+  function handRevealIsCurrent(reveal, view) {
+    return view && reveal.tableId === view.id && reveal.tableId === state.activeTableId &&
+      reveal.playerId === (state.player && state.player.id) &&
+      currentShowableCards(view, reveal.handNumber).length === 2;
+  }
+
+  function syncHandRevealControls(view) {
+    var result = lastHandResult(view);
+    var replay = state.lastHandReplay;
+    var tableTrigger = byId("hand-recap-show-cards");
+    var replayTrigger = byId("last-hand-show-cards");
+    var eligible = Boolean(result && currentShowableCards(view, result.number).length);
+    var replayEligible = eligible && replay.tableId === view.id && replay.hand && replay.hand.number === result.number;
+    var focused = document.activeElement;
+    tableTrigger.hidden = !eligible;
+    replayTrigger.hidden = !replayEligible;
+    if (focused === tableTrigger && tableTrigger.hidden) focusTableControl("hand-recap-button");
+    if (focused === replayTrigger && replayTrigger.hidden) byId("last-hand-close").focus({ preventScroll: true });
+    var reveal = state.handReveal;
+    if (reveal && !handRevealIsCurrent(reveal, view)) closeHandReveal(true);
+  }
+
+  function openHandReveal(trigger, handNumber) {
+    var view = state.tableView;
+    var cards = currentShowableCards(view, handNumber);
+    if (state.handReveal || cards.length !== 2 || !state.player || view.id !== state.activeTableId) return;
+    state.handReveal = { tableId: view.id, playerId: state.player.id, handNumber: handNumber, trigger: trigger, pending: false };
+    byId("show-cards-title").textContent = "Show your cards from hand #" + handNumber + "?";
+    byId("show-cards-preview").innerHTML = cards.map(function (card) { return playingCardHTML(card, true); }).join("");
+    byId("show-cards-feedback").textContent = "";
+    byId("show-cards-confirm").disabled = false;
+    byId("show-cards-cancel").disabled = false;
+    byId("show-cards-dialog").showModal();
+  }
+
+  function closeHandReveal(restoreFocus) {
+    var reveal = state.handReveal;
+    if (!reveal) return;
+    state.handReveal = null;
+    byId("show-cards-dialog").close();
+    byId("show-cards-preview").replaceChildren();
+    if (!restoreFocus) return;
+    if (byId("last-hand-dialog").open) {
+      var opener = byId("last-hand-show-cards");
+      (opener.hidden ? byId("last-hand-close") : opener).focus({ preventScroll: true });
+    } else {
+      focusTableControl(reveal.trigger.getClientRects().length ? reveal.trigger.id : "hand-recap-button");
+    }
+  }
+
+  async function submitHandReveal() {
+    var reveal = state.handReveal;
+    if (!reveal || reveal.pending || !handRevealIsCurrent(reveal, state.tableView)) return;
+    var confirm = byId("show-cards-confirm");
+    var cancel = byId("show-cards-cancel");
+    var feedback = byId("show-cards-feedback");
+    reveal.pending = true;
+    confirm.disabled = true;
+    cancel.disabled = true;
+    feedback.textContent = "Showing cards…";
+    try {
+      var response = await mutate("/tables/" + encodeURIComponent(reveal.tableId) + "/show-cards", {
+        expected_hand: reveal.handNumber
+      });
+      if (state.activeTableId !== reveal.tableId || reveal.playerId !== (state.player && state.player.id)) return;
+      if (adoptSnapshot(response.table || response, reveal.tableId)) renderTable();
+      if (state.handReveal === reveal) closeHandReveal(true);
+    } catch (err) {
+      if (state.handReveal !== reveal) return;
+      reveal.pending = false;
+      confirm.disabled = false;
+      cancel.disabled = false;
+      feedback.textContent = err.message || "The cards could not be shown. Try again.";
+      refreshSelected().catch(function () {});
+    }
   }
 
   function renderLastHandReplay() {
@@ -1650,6 +1866,7 @@
     var newerHand = byId("last-hand-newer");
     var historyPosition = byId("last-hand-history-position");
     if (!content || !streetLabel || !previous || !next || !olderHand || !newerHand || !historyPosition) return;
+    syncHandRevealControls(state.tableView);
 
     if (stateReplay.loading) {
       streetLabel.textContent = "Loading";
@@ -1695,6 +1912,13 @@
     var rankMap = hand.hand_ranks && typeof hand.hand_ranks === "object" ? hand.hand_ranks : {};
     var winnerRows = Array.isArray(hand.winners) ? hand.winners : [];
     var handNumber = number(hand.number, 0);
+    var currentResult = lastHandResult(state.tableView);
+    var result = currentResult && stateReplay.tableId === state.tableView.id && currentResult.number === handNumber
+      ? currentResult : stateReplay.result;
+    if (result && result.number !== handNumber) result = null;
+    var personal = personalHandResult(result);
+    var shown = shownHandCards(hand);
+    if (!shown.length) shown = shownHandCards(result);
     var historyCount = Math.max(1, number(hand.history_count, 1));
     streetLabel.textContent = "Hand " + handNumber + (historyCount > 1 ? " · " + historyCount + " saved hands" : "") + " · " + replayStreetName(street.name);
     historyPosition.textContent = historyCount > 1 ? "Hand " + handNumber + " · " + historyCount + " saved hands" : "Only saved hand";
@@ -1738,9 +1962,20 @@
       return '<li class="replay-rank-line"><span>' + esc(row.name || "Player") +
         '</span><strong>' + esc(rank) + '</strong></li>';
     }).filter(Boolean).join("");
-    var outcomeMarkup = winnerMarkup || rankMarkup
-      ? '<section class="replay-outcome" aria-label="Hand result">' +
+    var yourResult = personal ? '<p class="replay-your-result"><strong>' + esc(personal.label) + '</strong> · ' +
+      esc(personal.amount) + ' chips net</p>' : '';
+    var resultKind = result ? handResultKind(result) : "";
+    var revealMarkup = shown.length && winnerRows.length
+      ? '<div class="replay-shown-cards"><span>' + esc(winnerRows[0].name || "The winner") +
+        ' showed these cards from hand #' + handNumber + '.</span><span class="replay-player-cards" role="group" aria-label="' +
+        esc(handCardDescription(shown)) + '">' +
+        shown.map(function (card) { return playingCardHTML(card, true); }).join("") + '</span></div>'
+      : '';
+    var outcomeMarkup = winnerMarkup || rankMarkup || revealMarkup
+      ? '<section class="replay-outcome" aria-label="Hand result">' + yourResult +
+        (resultKind ? '<p class="replay-result-kind">' + esc(resultKind) + '</p>' : '') +
         (winnerMarkup ? '<div class="replay-winners"><h3>Winners</h3><ul>' + winnerMarkup + '</ul></div>' : '') +
+        revealMarkup +
         (rankMarkup ? '<div class="replay-ranks"><h3>Exposed hand ranks</h3><ul>' + rankMarkup + '</ul></div>' : '') +
         '</section>'
       : '';
@@ -1748,6 +1983,7 @@
       var cards = cardArray(player && player.cards);
       var seatNo = number(player && player.seat_no, -1);
       var playerId = String(player && player.player_id || "");
+      if (shown.length && winnerRows.length && winnerRows[0].player_id === playerId) cards = shown;
       var isViewer = playerId === String(state.player && state.player.id || "");
       var name = String(player && player.name || "Player") + (isViewer ? " (you)" : "");
       var rank = handRankName(showdownByPlayer[playerId] || {}, rankMap);
@@ -1808,7 +2044,7 @@
     }
   }
 
-  function openLastHandDialog(trigger) {
+  function openLastHandDialog(trigger, handNumber) {
     var dialog = byId("last-hand-dialog");
     if (!dialog || dialog.open || !state.player || !state.activeTableId) return;
     var replay = state.lastHandReplay;
@@ -1816,6 +2052,7 @@
     replay.tableId = String(state.activeTableId);
     replay.playerId = String(state.player.id || "");
     replay.hand = null;
+    replay.result = lastHandResult(state.tableView);
     replay.streetIndex = 0;
     replay.loading = true;
     replay.error = "";
@@ -1823,10 +2060,11 @@
     dialog.showModal();
     syncLastHandButton();
     renderLastHandReplay();
-    fetchLastHand(replay.requestId, replay.tableId, replay.playerId, null);
+    fetchLastHand(replay.requestId, replay.tableId, replay.playerId, handNumber);
   }
 
   function closeLastHandDialog(restoreFocus) {
+    closeHandReveal(false);
     var dialog = byId("last-hand-dialog");
     var replay = state.lastHandReplay;
     var trigger = replay.trigger;
@@ -1834,6 +2072,7 @@
     replay.tableId = "";
     replay.playerId = "";
     replay.hand = null;
+    replay.result = null;
     replay.streetIndex = 0;
     replay.loading = false;
     replay.error = "";
@@ -1856,6 +2095,7 @@
     if (olderHand) olderHand.disabled = true;
     if (newerHand) newerHand.disabled = true;
     if (historyPosition) historyPosition.textContent = "";
+    byId("last-hand-show-cards").hidden = true;
     syncLastHandButton();
     if (restoreFocus) focusTableControl(trigger && trigger.id || "last-hand-button");
   }
@@ -2537,7 +2777,9 @@
     var elapsed = state.handHoldPaused ? 0 : monotonicNow() - state.handHoldUpdatedAt;
     var seconds = Math.max(0, Math.ceil((state.handHoldRemainingMs - elapsed) / 1000));
     street.dataset.holdLabel = (state.handHoldPaused ? "Paused · " : "") + (state.handHoldShowdown ? "Hands visible · " : "Next hand · ") + seconds + "s";
-    street.setAttribute("aria-label", street.textContent + ". " + street.dataset.holdLabel);
+    if (!seconds) delete street.dataset.holdResult;
+    street.setAttribute("aria-label", [street.textContent, street.dataset.holdResult,
+      street.dataset.holdLabel].filter(Boolean).join(". "));
   }
 
   function updateBlindLevelCountdownNode() {
@@ -3365,7 +3607,8 @@
       var finalWinner = (Array.isArray(view.winners) && view.winners.some(function (row) {
         return String(row && row.player_id || "") === id;
       })) || finalPlace === 1;
-      var zeroStack = number(seat.stack, 0) <= 0;
+      var stack = number(seat.stack, 0);
+      var zeroStack = stack <= 0;
       var terminalBust = zeroStack && seat.in_hand === false &&
         (view.status === "completed" || view.status === "ended") &&
         !(view.status === "completed" && finalWinner);
@@ -3373,14 +3616,14 @@
       var eliminated = explicitEliminated ||
         (view.status === "playing" && !seatCountsAsTournamentRemaining(view, seat)) ||
         terminalBust || completedBust;
+      var liveAllIn = currentHand && !showdown && seat.in_hand !== false && allIn && zeroStack && !folded && !eliminated;
       var classes = "seat-card seat-readable" + (isMe ? " is-me" : "") + (acting ? " is-acting" : "") +
-        (folded ? " is-folded" : "") + (bot ? " is-bot" : "") + (eliminated ? " is-eliminated" : "") +
+        (folded ? " is-folded" : "") + (bot ? " is-bot" : "") + (eliminated ? " is-eliminated" : "") + (liveAllIn ? " is-all-in" : "") +
         (dealer ? " has-dealer" : "") + (id === lastActorId ? " is-last-actor" : "");
       if (relativeIndex > max / 2) classes += " is-right-seat";
       var sideSlots = max === 7 ? [2, 5] : (max >= 8 ? [2, 3, 6, 7] : []);
       if (sideSlots.indexOf(relativeIndex) >= 0) classes += " is-side-seat";
-      var label = eliminated ? "Out" : (sittingOut ? "Sitting out" : (folded ? "Folded" : (allIn ? "All in" : "")));
-      var stack = number(seat.stack, 0);
+      var label = eliminated ? "Out" : (sittingOut ? "Sitting out" : (folded ? "Folded" : ""));
       var rawSeatNo = seat.seat_no != null ? seat.seat_no : i;
       var seatNo = String(Math.floor(number(rawSeatNo, i)));
       var actionState = currentHand ? actionForSeat(seat, seatNo) : null;
@@ -3396,8 +3639,6 @@
       }
       var exposed = Boolean(cards.length && !isMe && (fx.revealed[id] || seat.cards || seat.revealed_cards));
       var oddsRow = oddsByPlayer[id];
-      if (oddsRow && cards.length && !folded && stack <= 0) { allIn = true; label = eliminated ? "Out" : "All in"; }
-      if (allIn && stack <= 0 && !eliminated) classes += " is-all-in is-zero-stack-all-in";
       var showdownRow = Array.isArray(view.showdown) ? view.showdown.find(function (row) {
         return String(row && row.player_id || "") === id;
       }) : null;
@@ -3438,16 +3679,20 @@
 
       var stackDisplayValue = tableChipValue(stack, view);
       if (stackDisplayValue.length > 4) stackDisplayValue = winnerChipValue(stack, view);
-      var stackExactLabel = "Stack: " + tableChips(stack, view);
-      var stackContents = '<span class="seat-stack-amount">' + esc(stackDisplayValue) + '</span> <span class="seat-number">' + esc(tableChipUnit(view)) + '</span>';
+      var allInLabel = liveAllIn ? "All in. " : "";
+      var stackExactLabel = allInLabel + "Stack: " + tableChips(stack, view);
+      var stackClass = "seat-stack" + (liveAllIn ? " seat-stack-all-in" : "");
+      var stackContents = liveAllIn
+        ? '<span class="seat-status seat-all-in-badge">ALL IN</span>'
+        : '<span class="seat-stack-amount">' + esc(stackDisplayValue) + '</span> <span class="seat-number">' + esc(tableChipUnit(view)) + '</span>';
       var stackHtml = "";
       if (isMe) {
         var nextChipDisplay = tableUsesBigBlinds() ? "chips" : "big blinds";
-        var stackLabel = "Your stack: " + tableChips(stack) + ". Activate to display all table chip amounts in " + nextChipDisplay + ".";
-        stackHtml = '<button class="seat-stack" type="button" data-chip-display-toggle aria-pressed="' +
+        var stackLabel = allInLabel + "Your stack: " + tableChips(stack) + ". Activate to display all table chip amounts in " + nextChipDisplay + ".";
+        stackHtml = '<button class="' + stackClass + '" type="button" data-chip-display-toggle aria-pressed="' +
           String(tableUsesBigBlinds(view)) + '" aria-label="' + esc(stackLabel) + '" title="' + esc(stackExactLabel) + '">' + stackContents + '</button>';
       } else {
-        stackHtml = '<div class="seat-stack" aria-label="' + esc(stackExactLabel) + '" title="' + esc(stackExactLabel) + '">' + stackContents + '</div>';
+        stackHtml = '<div class="' + stackClass + '" aria-label="' + esc(stackExactLabel) + '" title="' + esc(stackExactLabel) + '">' + stackContents + '</div>';
       }
       var cardContents = "";
       var cardRowClass = "seat-cards";
@@ -3767,9 +4012,16 @@
     potDisplay.hidden = !(inProgress || view.status === "completed");
     potDisplay.classList.toggle("is-empty", pot <= 0);
     var currentStreet = String(view.street || "").toLowerCase();
-    byId("street-label").textContent = currentStreet && currentStreet !== "lobby" && currentStreet !== "preflop"
+    var street = byId("street-label");
+    var streetText = street.querySelector(".street-label-text");
+    if (!streetText) {
+      streetText = document.createElement("span");
+      streetText.className = "street-label-text";
+      street.append(streetText);
+    }
+    streetText.textContent = currentStreet && currentStreet !== "lobby" && currentStreet !== "preflop"
       ? currentStreet.replace(/_/g, " ").toUpperCase() : "";
-    byId("street-label").hidden = !byId("street-label").textContent;
+    street.hidden = !streetText.textContent;
   }
 
   function renderBlindStrip(view) {
@@ -4877,11 +5129,71 @@
         '<div class="raise-sizing-controls">' +
           '<div id="raise-preview" class="raise-preview"><span id="raise-preview-label">Raise to</span><strong id="raise-preview-amount">—</strong></div>' +
           '<div class="raise-amount-entry"><label class="visually-hidden" for="raise-amount-text">Raise total in chips</label><input id="raise-amount-text" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" spellcheck="false" aria-label="Raise to total in chips" aria-describedby="raise-preview raise-range"><span class="raise-amount-unit" aria-hidden="true">chips</span></div>' +
-          '<input id="raise-amount" type="range" min="0" max="0" step="1" value="0" aria-label="Bet or raise amount slider" aria-describedby="raise-preview raise-range">' +
+          '<div class="raise-slider">' +
+            '<input id="raise-amount" type="range" min="0" max="0" step="1" value="0" aria-label="Bet or raise amount slider" aria-describedby="raise-preview raise-range">' +
+            '<span class="raise-slider-rail" aria-hidden="true"></span>' +
+          '</div>' +
         '</div>' +
         '<span class="raise-range" id="raise-range"></span>' +
       '</div>';
     controls.dataset.initialized = "true";
+    bindRaiseSlider(byId("raise-amount"));
+  }
+
+  // A roughly logarithmic track gives common bets room at the low end.
+  // Scale it to the hand so larger pots still leave room for pot-sized bets.
+  function raiseSliderScale(view) {
+    var bigBlind = number(blindParts(view).big, 1);
+    var potAfterCall = number(view.pot, 0) + number((view.viewer || {}).to_call, 0);
+    return Math.max(1, bigBlind / 2, potAfterCall / 16);
+  }
+
+  function raiseSliderFraction(input, scale) {
+    var min = Number(input.min);
+    var span = Number(input.max) - min;
+    return span > 0 ? Math.log1p((Number(input.value) - min) / scale) / Math.log1p(span / scale) : 0;
+  }
+
+  function bindRaiseSlider(input) {
+    var rail = input.nextElementSibling;
+    var drag = null;
+
+    function move(event) {
+      var view = state.tableView;
+      if (!drag || drag.id !== event.pointerId || input.disabled || !view ||
+          drag.turn !== actionTokenKey(view)) return;
+      var bounds = rail.getBoundingClientRect();
+      if (!bounds.width) return;
+      var min = Number(input.min);
+      var max = Number(input.max);
+      var fraction = Math.max(0, Math.min(1, (event.clientX - drag.offset - bounds.left) / bounds.width));
+      var scale = raiseSliderScale(view);
+      var amount = fraction === 1 ? max
+        : min + Math.round(scale * Math.expm1(fraction * Math.log1p((max - min) / scale)));
+      if (input.value === String(amount) && byId("raise-amount-text").getAttribute("aria-invalid") !== "true") return;
+      input.value = String(amount);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    input.addEventListener("pointerdown", function (event) {
+      var view = state.tableView;
+      if (input.disabled || !view || !event.isPrimary || event.button !== 0) return;
+      event.preventDefault();
+      input.focus({ preventScroll: true });
+      if (input.min === input.max) return;
+      input.setPointerCapture(event.pointerId);
+      var bounds = rail.getBoundingClientRect();
+      var thumbX = bounds.left + bounds.width * raiseSliderFraction(input, raiseSliderScale(view));
+      var offset = event.clientX - thumbX;
+      // Grabbing either edge of the thumb should preserve the selected amount.
+      drag = { id: event.pointerId, turn: actionTokenKey(view), offset: Math.abs(offset) <= 12 ? offset : 0 };
+      move(event);
+    });
+    input.addEventListener("pointermove", move);
+    input.addEventListener("pointerup", move);
+    input.addEventListener("lostpointercapture", function (event) {
+      if (drag && drag.id === event.pointerId) drag = null;
+    });
   }
 
   function setPrimaryActionContent(button, label, amount, view, ariaLabel) {
@@ -4922,6 +5234,7 @@
     if (!input || !amountInput || !view) return;
     var min = number(input.min, 0);
     var max = number(input.max, 0);
+    input.parentElement.style.setProperty("--raise-slider-position", (100 * raiseSliderFraction(input, raiseSliderScale(view))) + "%");
     var rawTarget = state.raiseDraftKey === actionTokenKey(view) && state.raiseDraftValue !== null
       ? state.raiseDraftValue : input.value;
     var parsedTarget = parseChipAmount(rawTarget);
@@ -5477,6 +5790,34 @@
     node.hidden = !names.length;
   }
 
+  function renderHandHoldWinner(street, view) {
+    var winners = Array.isArray(view.winners) ? view.winners : [];
+    if (!winners.length) return;
+    var viewerId = view.viewer && view.viewer.player_id;
+    var ownWin = winners.some(function (winner) { return winner.player_id === viewerId; });
+    var player = "";
+    var outcome;
+    if (winners.length === 1) {
+      player = ownWin ? "You" : (winners[0].name || "Player");
+      outcome = "won";
+    } else if (Array.isArray(view.pots) && view.pots.length > 1) {
+      outcome = ownWin ? "You won a pot" : "Side pots won";
+    } else {
+      outcome = ownWin ? "You split" : "Split pot";
+    }
+
+    var line = street.querySelector(".street-label-result");
+    if (!line) {
+      line = document.createElement("span");
+      line.className = "street-label-result";
+      line.setAttribute("aria-hidden", "true");
+      street.append(line);
+    }
+    line.dataset.player = player;
+    line.dataset.outcome = outcome;
+    street.dataset.holdResult = player ? player + " " + outcome : outcome;
+  }
+
   function renderTableAnnouncements(view) {
     var holdMs = blindAnnouncementHoldRemainingMs(view);
     var region = byId("table-announcements");
@@ -5486,9 +5827,14 @@
     state.handHoldUpdatedAt = monotonicNow();
     state.handHoldPaused = view.paused;
     state.handHoldShowdown = Array.isArray(view.showdown) && view.showdown.length > 0;
-    if (holdMs > 0) updateHandHoldCountdown();
-    else {
+    delete street.dataset.holdResult;
+    if (holdMs > 0) {
+      renderHandHoldWinner(street, view);
+      street.setAttribute("role", "group");
+      updateHandHoldCountdown();
+    } else {
       delete street.dataset.holdLabel;
+      street.removeAttribute("role");
       street.removeAttribute("aria-label");
     }
     renderRebuyWaiting(view);
@@ -5721,6 +6067,7 @@
     byId("table-loading").hidden = hasTable || pageMode !== "table";
     byId("table-view").hidden = !hasTable;
     byId("app-panel").classList.toggle("has-active-table", hasTable);
+    renderLastHandRecap(view);
     if (!view) {
       clearRebuyOffer();
       closeAvatarViewer(false);
@@ -6401,6 +6748,32 @@
   }
   byId("last-hand-button").addEventListener("click", function (event) {
     openLastHandDialog(event.currentTarget);
+  });
+  byId("hand-recap-button").addEventListener("click", function (event) {
+    if (byId("hand-recap").hidden) return;
+    var result = lastHandResult(state.tableView);
+    if (result) openLastHandDialog(event.currentTarget, result.number);
+  });
+  byId("hand-recap-show-cards").addEventListener("click", function (event) {
+    var result = lastHandResult(state.tableView);
+    if (result) openHandReveal(event.currentTarget, result.number);
+  });
+  byId("last-hand-show-cards").addEventListener("click", function (event) {
+    var hand = state.lastHandReplay.hand;
+    if (hand) openHandReveal(event.currentTarget, hand.number);
+  });
+  byId("show-cards-confirm").addEventListener("click", submitHandReveal);
+  byId("show-cards-cancel").addEventListener("click", function () {
+    if (state.handReveal && !state.handReveal.pending) closeHandReveal(true);
+  });
+  byId("show-cards-dialog").addEventListener("cancel", function (event) {
+    event.preventDefault();
+    if (state.handReveal && !state.handReveal.pending) closeHandReveal(true);
+  });
+  byId("show-cards-dialog").addEventListener("click", function (event) {
+    if (state.handReveal && !state.handReveal.pending && isDialogBackdropClick(event.currentTarget, event)) {
+      closeHandReveal(true);
+    }
   });
   byId("last-hand-close").addEventListener("click", function () {
     closeLastHandDialog(true);
@@ -7499,7 +7872,10 @@
     var button = byId("fullscreen-button");
     var supported = Boolean(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
     button.hidden = !supported;
-    button.textContent = document.fullscreenElement || document.webkitFullscreenElement ? "Exit full screen" : "Full screen";
+    var label = document.fullscreenElement || document.webkitFullscreenElement ? "Exit full screen" : "Full screen";
+    byId("fullscreen-label").textContent = label;
+    button.setAttribute("aria-label", label);
+    button.title = label;
   }
   byId("fullscreen-button").addEventListener("click", async function () {
     try {

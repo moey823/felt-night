@@ -255,12 +255,15 @@ export default async function adjustments([one, two], sleep, roomPassword, {bett
         fits:amount.scrollWidth <= amount.clientWidth + 1 && rect.left >= 0 && rect.right <= innerWidth,
         separate:rect.right <= entryRect.left + 1 && entryRect.right <= slider.left + 1 && unitRect.right <= entryRect.right + 1,
         stacked:rect.bottom <= entryRect.top + 1 && entryRect.bottom <= slider.top + 1 && unitRect.right <= entryRect.right + 1,
+        sideBySideAboveSlider:rect.right <= entryRect.left + 1 && Math.max(rect.bottom, entryRect.bottom) <= slider.top + 1 &&
+          unitRect.right <= entryRect.right + 1,
         manualVisible:manualRect.width >= 70 && manualRect.height >= 24 && manualRect.left >= 0 && manualRect.right <= innerWidth,
         manualBounds:[manualRect.left,manualRect.top,manualRect.right,manualRect.bottom],
         entryBounds:[entryRect.left,entryRect.top,entryRect.right,entryRect.bottom],
         sliderBounds:[slider.left,slider.top,slider.right,slider.bottom],
         viewport:[innerWidth,innerHeight],
         shortLandscape:innerWidth >= 600 && innerHeight <= 500,
+        wideSideDock:innerWidth >= 701 && innerHeight <= 500,
         sliderInsideDock:slider.left >= dockRect.left && slider.right <= dockRect.right,
         reactionShortcutsVisible:[...document.querySelectorAll('#reaction-shortcuts .reaction-shortcut')].every(node => node.getBoundingClientRect().width > 0),
         manualFont:parseFloat(getComputedStyle(manualEntry).fontSize),
@@ -270,16 +273,94 @@ export default async function adjustments([one, two], sleep, roomPassword, {bett
         value:Number(document.querySelector('#raise-amount').value)
       };
     });
-    assert(preview.visible && preview.fits && (preview.shortLandscape ? preview.stacked : preview.separate) &&
+    const fitsLayout = preview.wideSideDock ? preview.sideBySideAboveSlider
+      : preview.shortLandscape ? preview.stacked : preview.separate;
+    assert(preview.visible && preview.fits && fitsLayout &&
       preview.manualVisible && preview.manualFont >= 16 && preview.manualValue === String(expected) &&
       preview.unit === 'chips' && preview.accessible && preview.sliderInsideDock && preview.reactionShortcutsVisible &&
       preview.font >= (String(expected).length >= 4 ? 16 : 18) && preview.potFont >= 18 && preview.value === expected &&
       preview.text.replaceAll(',', '') === String(expected) && preview.button.replaceAll(',', '') === String(expected) &&
       preview.label === 'Raise to', 'Raise-to preview is missing, stale, clipped, or too small: ' + JSON.stringify(preview));
   }
+  async function sliderGeometry() {
+    return evaluate(actorPage, () => {
+      const slider = document.querySelector('#raise-amount');
+      const hitBox = slider.getBoundingClientRect();
+      const rail = slider.nextElementSibling.getBoundingClientRect();
+      const raise = document.querySelector('[data-action-slot="raise"]').getBoundingClientRect();
+      const fraction = parseFloat(getComputedStyle(slider.parentElement).getPropertyValue('--raise-slider-position')) / 100;
+      return {
+        min:Number(slider.min), max:Number(slider.max), value:Number(slider.value), fraction,
+        rangeText:slider.getAttribute('aria-valuetext'),
+        thumbX:rail.left + fraction * rail.width,
+        railStart:rail.left, railWidth:rail.width,
+        left:hitBox.left, right:hitBox.right, top:hitBox.top, height:hitBox.height,
+        raiseY:raise.top + raise.height / 2,
+        actions:[...document.querySelectorAll('[data-action-slot]')].map(button => {
+          const rect = button.getBoundingClientRect();
+          return [rect.left,rect.top,rect.width,rect.height];
+        }),
+      };
+    });
+  }
+
   const beforeSizing = await request(presetPath, actorUser);
+  await actorPage.bringToFront();
   await click(actorPage, '[data-raise-preset]');
   await assertRaisePreview(20);
+  const phoneSlider = await sliderGeometry();
+  assert(phoneSlider.value === phoneSlider.min && phoneSlider.fraction === 0 &&
+    phoneSlider.railWidth >= 70 && phoneSlider.height >= 32,
+    'The phone slider needs a reachable minimum and a broad touch target: ' + JSON.stringify(phoneSlider));
+
+  // A trusted grab off-center within the thumb should keep the amount steady.
+  const grabOffset = 8;
+  const grabY = phoneSlider.top + 4;
+  await actorPage.pressAt(phoneSlider.thumbX + grabOffset, grabY);
+  await assertRaisePreview(phoneSlider.min);
+  await actorPage.releaseAt(phoneSlider.thumbX + grabOffset, grabY);
+  const thirdX = phoneSlider.railStart + phoneSlider.railWidth * .3;
+  await actorPage.dragAt(phoneSlider.thumbX + grabOffset, grabY, thirdX + grabOffset, grabY);
+  const smallRaise = await sliderGeometry();
+  assert(smallRaise.value >= 35 && smallRaise.value <= 45 && Number.isInteger(smallRaise.value),
+    'A short trusted drag should reach a common small whole-chip raise: ' + JSON.stringify(smallRaise));
+  await assertRaisePreview(smallRaise.value);
+
+  // Move outside the slider and release directly over Raise. The amount clamps
+  // to all in, and the later turn check verifies nothing was submitted.
+  await actorPage.dragAt(smallRaise.thumbX, grabY, smallRaise.right - 1, smallRaise.raiseY);
+  await assertRaisePreview(smallRaise.max);
+  const allIn = await sliderGeometry();
+  assert(allIn.fraction === 1 && allIn.rangeText.includes(allIn.max.toLocaleString('en-US')),
+    'The endpoint must be the exact all-in with current accessible text: ' + JSON.stringify(allIn));
+  await actorPage.dragAt(allIn.thumbX, grabY, allIn.left + 1, allIn.raiseY);
+  await assertRaisePreview(allIn.min);
+  await actorPage.pressKey('End', 35);
+  await assertRaisePreview(allIn.max);
+  await actorPage.pressKey('Home', 36);
+  await actorPage.pressKey('ArrowRight', 39);
+  await assertRaisePreview(allIn.min + 1);
+
+  await input(actorPage, '#raise-amount-text', 50);
+  await assertRaisePreview(50);
+  const typed = await sliderGeometry();
+  assert(typed.fraction >= .24 && typed.fraction <= .5 &&
+    JSON.stringify(typed.actions) === JSON.stringify(phoneSlider.actions),
+    'A typed common bet must move the thumb noticeably without shifting the action buttons: ' + JSON.stringify(typed));
+  await click(actorPage, '[data-raise-preset][data-target="30"]');
+  const preset = await sliderGeometry();
+  assert(preset.value === 30 && preset.fraction > 0 && preset.fraction < typed.fraction,
+    'A preset must move the thumb back to the matching total: ' + JSON.stringify(preset));
+  await assertRaisePreview(30);
+
+  // Drag diagonally so native viewport panning would interrupt a touch without
+  // pointer capture and touch-action support.
+  const touchX = preset.railStart + preset.railWidth * .39;
+  await actorPage.touchDragAt(preset.thumbX, preset.top + preset.height / 2, touchX, preset.top - 20);
+  const touchDraft = await sliderGeometry();
+  assert(touchDraft.value >= 48 && touchDraft.value <= 58,
+    'The trusted touch drag must reach the intended small bet: ' + JSON.stringify(touchDraft));
+  await assertRaisePreview(touchDraft.value);
   await input(actorPage, '#raise-amount', 50);
   await assertRaisePreview(50);
   await sleep(1100);
@@ -311,6 +392,12 @@ export default async function adjustments([one, two], sleep, roomPassword, {bett
       await actorPage.resize(width,height);
       await sleep(250);
       await assertRaisePreview(50);
+      const sizing = await sliderGeometry();
+      const minimumWidth = width === 667 ? 80 : height <= 500 ? 136 : width <= 360 ? 70 : 120;
+      const minimumHeight = width >= 701 && height <= 500 ? 44 : 32;
+      assert(sizing.railWidth >= minimumWidth && sizing.height >= minimumHeight &&
+        sizing.fraction > 0 && sizing.fraction < .5,
+        'The sizing track must remain usable at '+width+'x'+height+': '+JSON.stringify(sizing));
       const bounds = await evaluate(actorPage, () => {
         const pot=document.querySelector('#pot-display'), value=document.querySelector('#pot-amount');
         const r=pot.getBoundingClientRect();
@@ -431,7 +518,7 @@ export default async function adjustments([one, two], sleep, roomPassword, {bett
     }));
     assert(resetDraft.disabled && resetDraft.value !== String(exactTotal),
       'A focused manual amount must reset when the turn token changes: ' + JSON.stringify(resetDraft));
-    console.log('Betting displays passed: nine players at seven viewports, active Fold styling, chips input fit, focused-draft polling, invalid-draft safety, exact manual submission and turn reset, all-in total, and big-blind units.');
+    console.log('Betting displays passed: nine players at seven viewports, active Fold styling, chips input fit, trusted sizing drags and keys, focused-draft polling, invalid-draft safety, exact manual submission and turn reset, all-in total, and big-blind units.');
     return;
   }
 

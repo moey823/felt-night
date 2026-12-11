@@ -298,14 +298,32 @@
             </div>
             <div id="table-view" class="table-view" hidden>
               <div class="table-heading table-shell-header">
-                <button id="close-table-button" class="button button-quiet button-small" type="button" aria-label="Back to lobby"><span aria-hidden="true">←</span> Lobby</button>
+                <button id="close-table-button" class="button button-quiet button-small" type="button" aria-label="Back to lobby" title="Back to lobby"><span class="table-lobby-icon" aria-hidden="true">←</span> <span class="table-header-control-label">Lobby</span></button>
                 <div class="table-shell-title">
-                  <div class="table-title-row"><h2 id="view-table-name"></h2><span id="view-status" class="status-pill"></span></div>
-                  <p id="view-table-subtitle" class="muted"></p>
+                  <div class="table-title-copy">
+                    <div class="table-title-row"><h2 id="view-table-name"></h2><span id="view-status" class="status-pill"></span></div>
+                    <p id="view-table-subtitle" class="muted"></p>
+                  </div>
+                  <div id="hand-recap" class="hand-recap" hidden>
+                    <button id="hand-recap-button" class="hand-recap-button" type="button" aria-haspopup="dialog" aria-controls="last-hand-dialog" aria-expanded="false">
+                      <span class="hand-recap-meta">
+                        <span id="hand-recap-number"></span><span id="hand-recap-number-short" class="hand-recap-compact"></span>
+                        <span class="hand-recap-compact hand-recap-winner-name"><span id="hand-recap-first-winner"></span><span id="hand-recap-other-winners"></span></span>
+                        <span class="hand-recap-link"><span class="hand-recap-replay-label">Replay <span class="hand-recap-link-arrow" aria-hidden="true">↗</span></span><span class="hand-recap-compact hand-recap-show-label">Replay / Show</span></span>
+                      </span>
+                      <span class="hand-recap-summary">
+                        <strong id="hand-recap-outcome"><span id="hand-recap-full-outcome"></span><span id="hand-recap-short-outcome" class="hand-recap-compact"></span></strong>
+                        <span id="hand-recap-winners"></span><strong id="hand-recap-pot-summary" class="hand-recap-compact" hidden></strong>
+                      </span>
+                      <span id="hand-recap-shown" class="hand-recap-shown" hidden></span>
+                    </button>
+                    <button id="hand-recap-show-cards" class="button button-outline button-small hand-recap-show-cards" type="button" aria-haspopup="dialog" aria-controls="show-cards-dialog" hidden>Show cards</button>
+                  </div>
+                  <span id="hand-recap-announcement" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></span>
                 </div>
                 <div id="table-header-actions" class="table-header-actions" aria-label="Table controls">
                   <button id="sit-out-button" class="button button-quiet button-small" type="button" aria-pressed="false" hidden>Sit out</button>
-                  <button id="fullscreen-button" class="button button-quiet button-small" type="button">Full screen</button>
+                  <button id="fullscreen-button" class="button button-quiet button-small" type="button" aria-label="Full screen" title="Full screen"><span class="table-fullscreen-icon" aria-hidden="true">⛶</span><span id="fullscreen-label" class="table-header-control-label">Full screen</span></button>
                   <details id="table-menu" class="table-menu">
                   <summary class="button button-outline button-small" aria-label="Open table menu">Menu</summary>
                   <div class="table-menu-items" role="group" aria-label="Table options">
@@ -537,7 +555,10 @@
                 <div class="last-hand-shell">
                   <div class="section-heading compact">
                     <div><div class="panel-kicker">PREVIOUS HAND</div><h2 id="last-hand-title">Last hand</h2></div>
-                    <button id="last-hand-close" class="button button-quiet button-small" type="button">Close</button>
+                    <div class="last-hand-title-actions">
+                      <button id="last-hand-show-cards" class="button button-outline button-small" type="button" aria-haspopup="dialog" aria-controls="show-cards-dialog" hidden>Show cards</button>
+                      <button id="last-hand-close" class="button button-quiet button-small" type="button">Close</button>
+                    </div>
                   </div>
                   <div id="last-hand-street" class="last-hand-street" aria-live="polite">Preflop</div>
                   <div id="last-hand-content" class="last-hand-content replay-table" role="group" aria-label="Previous hand table"></div>
@@ -550,6 +571,17 @@
                     <button id="last-hand-prev" class="button button-outline button-small" type="button" disabled>Previous street</button>
                     <button id="last-hand-next" class="button button-outline button-small" type="button">Next street</button>
                   </nav>
+                </div>
+              </dialog>
+
+              <dialog id="show-cards-dialog" class="show-cards-dialog" aria-labelledby="show-cards-title" aria-describedby="show-cards-description">
+                <h2 id="show-cards-title"></h2>
+                <div id="show-cards-preview" class="show-cards-preview" role="group" aria-label="Your cards from the completed hand"></div>
+                <p id="show-cards-description">Everyone at this table will see these two cards. They will also be visible in the saved hand replay.</p>
+                <p id="show-cards-feedback" class="show-cards-feedback" role="status" aria-live="polite"></p>
+                <div class="show-cards-actions">
+                  <button id="show-cards-cancel" class="button button-quiet button-small" type="button" autofocus>Keep cards private</button>
+                  <button id="show-cards-confirm" class="button button-primary button-small" type="button">Show both cards</button>
                 </div>
               </dialog>
             </div>

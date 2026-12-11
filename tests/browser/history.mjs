@@ -84,7 +84,7 @@ export default async function history([one, two], sleep, roomPassword) {
   const stamp = Date.now().toString(36);
   const admin = await request('/login', null, {username:'admin', password:'test-admin-password'});
   await request('/admin/config', admin, {
-    runout_seconds:1, showdown_seconds:30,
+    runout_seconds:1, showdown_seconds:4,
     blind_announcement_seconds:0, elimination_announcement_seconds:0,
   });
   const host = await register('Host', stamp);
@@ -101,29 +101,23 @@ export default async function history([one, two], sleep, roomPassword) {
   const path = '/tables/' + tableId;
   await request(path + '/seat', guest, {seat_no:1});
   await request(path + '/start', host, {});
-  await wait(one, id => {
-    if (document.querySelector('#view-table-name')?.textContent === name) return true;
-    const button = document.querySelector('[data-open-table="' + id + '"]');
-    if (!button) return false;
-    button.click();
-    return true;
-  }, tableId);
-
-  let showdown = null;
-  for (let turn = 0; turn < 30; turn++) {
-    const view = await request(path, host);
-    if (view.street === 'showdown') { showdown = view; break; }
-    if (!view.actor_id) { await sleep(100); continue; }
-    const actor = [host, guest].find(account => account.player.id === view.actor_id);
-    assert(actor, 'Unexpected player acting in the disposable history hand.');
-    const actorView = await request(path, actor);
-    await request(path + '/action', actor, {
-      action:Number(actorView.viewer?.to_call || 0) > 0 ? 'call' : 'check',
-      expected_hand:actorView.hand_no,
-      expected_turn_version:actorView.turn_version,
-    });
+  async function completeHand(handNumber) {
+    for (let turn = 0; turn < 30; turn++) {
+      const view = await request(path, host);
+      assert(view.hand_no === handNumber, 'Fixture advanced beyond the requested hand.');
+      if (view.street === 'showdown') return view;
+      const actor = [host, guest].find(account => account.player.id === view.actor_id);
+      assert(actor, 'Unexpected player acting in the disposable history hand.');
+      const actorView = await request(path, actor);
+      await request(path + '/action', actor, {
+        action:Number(actorView.viewer?.to_call || 0) > 0 ? 'call' : 'check',
+        expected_hand:actorView.hand_no,
+        expected_turn_version:actorView.turn_version,
+      });
+    }
+    throw Error('The disposable hand did not complete for history review.');
   }
-  assert(showdown, 'The disposable hand did not complete for history review.');
+  await completeHand(1);
 
   await click(one, '#lobby-history-button');
   await wait(one, id => Boolean(document.querySelector('#history-dialog')?.open &&
@@ -150,41 +144,36 @@ export default async function history([one, two], sleep, roomPassword) {
   await clickTrusted(one, '[data-open-table="' + tableId + '"]');
   await wait(one, id => location.pathname === '/poker/table' &&
     new URLSearchParams(location.search).get('table') === id, tableId);
-  await click(one, '#table-menu > summary');
-  await wait(one, () => Boolean(document.querySelector('#last-hand-button')?.offsetWidth &&
-    !document.querySelector('#last-hand-button').hidden));
+  await wait(one, () => !document.querySelector('#hand-recap')?.hidden &&
+    document.querySelector('#hand-recap-number')?.textContent === 'Last hand #1');
+  assert((await request(path, host)).hand_no === 2, 'Hand #1 did not stay visible in the next deal.');
 
   await evaluate(one, () => {
-    window.historyTestOriginalFetch = window.fetch;
     const originalFetch = window.fetch.bind(window);
     window.historyTestFetchUrls = [];
-    window.fetch = async function(input, init) {
+    window.fetch = function(input, init) {
       const url = String(input);
-      if (!url.includes('/poker/api/tables/') || !url.includes('/last-hand')) {
-        return originalFetch(input, init);
+      if (url.includes('/poker/api/tables/') && url.includes('/last-hand')) {
+        window.historyTestFetchUrls.push(url);
       }
-      const response = await originalFetch(input, init);
-      const body = await response.json();
-      const requested = new URL(url, location.href).searchParams.get('number');
-      if (!requested && body.hand) window.historyTestCachedHand = structuredClone(body.hand);
-      if (requested === '2' && !body.hand && window.historyTestCachedHand) {
-        body.hand = structuredClone(window.historyTestCachedHand);
-      }
-      if (body.hand) {
-        const number = requested ? Number(requested) : 2;
-        body.hand.number = number;
-        body.hand.history_count = 2;
-        body.hand.previous_hand_number = number > 1 ? 1 : null;
-        body.hand.next_hand_number = number < 2 ? 2 : null;
-        body.hand.history_text = String(body.hand.history_text || '').replace(/Hand #1/g, 'Hand #' + number);
-      }
-      window.historyTestFetchUrls.push(url);
-      return new Response(JSON.stringify(body), {
-        status:response.status, headers:{'Content-Type':'application/json'},
-      });
+      return originalFetch(input, init);
     };
   });
-  await click(one, '#last-hand-button');
+  const showdown = await completeHand(2);
+  const recap = await wait(one, () => {
+    const number = document.querySelector('#hand-recap-number')?.textContent;
+    return /Hand #2|Last hand #2/i.test(number) && {
+      winners:document.querySelector('#hand-recap-winners').textContent,
+      outcome:document.querySelector('#hand-recap-full-outcome').textContent,
+    };
+  });
+  for (const winner of showdown.winners) {
+    assert(recap.winners.includes(winner.name) && recap.winners.includes(winner.rank),
+      'Showdown result omitted the named winner or full rank: ' + recap.winners);
+  }
+  assert(/^You (won|lost|split)/.test(recap.outcome), 'Showdown result omitted personal outcome: ' + recap.outcome);
+
+  await clickTrusted(one, '#hand-recap-button');
   await wait(one, () => document.querySelector('#last-hand-dialog')?.open &&
     document.querySelector('#last-hand-history-position')?.textContent === 'Hand 2 · 2 saved hands');
   const current = await evaluate(one, () => {
@@ -194,10 +183,12 @@ export default async function history([one, two], sleep, roomPassword) {
       transcript:document.querySelector('#last-hand-content')?.innerText || '',
       olderDisabled:document.querySelector('#last-hand-older')?.disabled,
       nextStreetDisabled:document.querySelector('#last-hand-next')?.disabled,
+      url:window.historyTestFetchUrls?.at(-1) || '',
+      result:document.querySelector('.replay-your-result')?.textContent,
     };
   });
   assert(current.transcript.includes('Felt Night Hand #2') && current.olderDisabled === false &&
-    current.nextStreetDisabled === true,
+    current.nextStreetDisabled === true && current.url.endsWith('?number=2') && current.result.includes('chips net'),
   'Latest replay did not show text, an earlier hand, and street steps: ' + JSON.stringify(current));
   await click(one, '#last-hand-prev');
   await wait(one, () => document.querySelector('#last-hand-street')?.textContent.includes('River'));
@@ -230,10 +221,14 @@ export default async function history([one, two], sleep, roomPassword) {
   });
   assert(newer.url.endsWith('?number=2') && newer.text.includes('Felt Night Hand #2'),
     'Next hand did not return to the newer saved hand: ' + JSON.stringify(newer));
-  await evaluate(one, () => {
-    document.querySelector('#last-hand-close').click();
-    window.fetch = window.historyTestOriginalFetch;
-    delete window.historyTestOriginalFetch;
-  });
-  console.log('Saved tournament and hand text, street stepping, and previous/newer replay navigation pass.');
+  await one.pressEscape();
+  await wait(one, () => !document.querySelector('#last-hand-dialog')?.open &&
+    document.activeElement?.id === 'hand-recap-button');
+
+  await click(one, '#table-menu > summary');
+  await click(one, '#last-hand-button');
+  await wait(one, () => document.querySelector('#last-hand-history-position')?.textContent === 'Hand 2 · 2 saved hands' &&
+    window.historyTestFetchUrls?.at(-1).endsWith('/last-hand'));
+  await click(one, '#last-hand-close');
+  console.log('Saved tournament history, exact numbered result replay, street stepping, and previous/newer hand navigation passed.');
 }

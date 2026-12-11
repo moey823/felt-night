@@ -361,6 +361,7 @@ def create_lobby(
             "next_level_at": None,
         },
         "hand": None,
+        "last_hand_result": None,
         "paused": False,
         "paused_at": None,
         "blind_announcement": None,
@@ -1021,6 +1022,11 @@ def _start_hand(state: Dict[str, Any], now: float, first: bool = False) -> None:
         blinds["next_level_at"] = now + state["config"]["level_minutes"] * 60
 
     previous_hand = state.get("hand")
+    if state.get("last_hand_result") is None:
+        # Preserve an already settled hand from a game saved before recaps.
+        result = _settled_hand_result(state, previous_hand)
+        if result is not None:
+            state["last_hand_result"] = result
     alive_ids = {seat["player_id"] for seat in alive}
     if first or state["button_id"] is None:
         button = random.SystemRandom().choice(alive)["player_id"]
@@ -3144,6 +3150,7 @@ def _finish_hand(state: Dict[str, Any], payouts: Dict[str, int], now: float) -> 
     hand["turn_deadline"] = None
     hand["bot_action_at"] = None
     hand["presentation_version"] = 2
+    state["last_hand_result"] = _settled_hand_result(state, hand)
 
     # Hold the result before elimination and blind announcements, then the next deal.
     if hand.get("showdown"):
@@ -3304,6 +3311,145 @@ def _settle_showdown(state: Dict[str, Any], now: float) -> None:
     _finish_hand(state, payouts, now)
 
 
+def _public_hand_ranks(showdown: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+    return {
+        item["player_id"]: {
+            "rank": item.get("rank"),
+            "hand_name": item.get("hand_name") or (
+                item.get("rank", "").split(",", 1)[0] if isinstance(item.get("rank"), str) else None
+            ),
+        }
+        for item in showdown
+        if item.get("player_id") and isinstance(item.get("rank"), str)
+    }
+
+
+def _public_winners(
+    state: Dict[str, Any],
+    pot_winnings: Dict[str, int],
+    hand_ranks: Dict[str, Dict[str, str]],
+) -> List[Dict[str, Any]]:
+    winners = []
+    for seat in _seats_in_order(state):
+        amount = pot_winnings.get(seat["player_id"], 0)
+        if type(amount) is not int or amount <= 0:
+            continue
+        winner = {
+            "player_id": seat["player_id"],
+            "name": seat["name"],
+            "amount": amount,
+        }
+        rank = hand_ranks.get(seat["player_id"])
+        if rank is not None:
+            winner.update(rank)
+        winners.append(winner)
+    return winners
+
+
+def _settled_hand_result(
+    state: Dict[str, Any], hand: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Summarize a settled hand using the recorded contested pots and payouts."""
+    if not hand or hand.get("street") != "showdown":
+        return None
+    payouts = hand.get("payouts")
+    pot_winnings = hand.get("pot_winnings")
+    if not payouts or not pot_winnings:
+        return None
+
+    showdown = hand.get("showdown", [])
+    pots = hand.get("pots", [])
+    folded = set(hand.get("folded", []))
+    contributions = hand.get("contrib", {})
+    winners = _public_winners(state, pot_winnings, _public_hand_ranks(showdown))
+    result = {
+        "number": hand.get("number", state["hand_no"]),
+        "winners": winners,
+        "showdown": bool(showdown),
+        "split": any(len(pot["recipients"]) > 1 for pot in pots),
+        "multiple_pots": len(pots) > 1,
+        "player_results": {
+            player_id: {
+                "folded": player_id in folded,
+                "net": payouts.get(player_id, 0) - contributions.get(player_id, 0),
+            }
+            for player_id in hand["holes"]
+        },
+    }
+    if not showdown and len(winners) == 1:
+        winner_id = winners[0]["player_id"]
+        seat = _seat_by_id(state, winner_id)
+        cards = hand["holes"].get(winner_id, [])
+        if seat and not seat.get("is_bot") and winner_id not in folded and len(cards) == 2:
+            result["showable_cards"] = list(cards)
+    return result
+
+
+def _latest_hand_result(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    return state.get("last_hand_result") or _settled_hand_result(state, state.get("hand"))
+
+
+def show_cards(state: Dict[str, Any], actor_id: str, expected_hand: int) -> Dict[str, Any]:
+    """Reveal only the winner's cards from the latest uncontested settlement."""
+    if type(expected_hand) is not int or expected_hand < 1:
+        raise GameError("invalid_expected_hand", "Choose a completed hand.")
+    if state.get("status") != "playing":
+        raise GameError("table_not_playing", "Cards can only be shown during a running tournament.", 409)
+    if state.get("paused", False):
+        raise GameError("table_paused", "Cards cannot be shown while the tournament is paused.", 409)
+    result = _latest_hand_result(state)
+    if result is None or result["number"] != expected_hand:
+        raise GameError("stale_hand", "That hand has moved on. Refresh the table.", 409)
+    if result["showdown"] or len(result["winners"]) != 1:
+        raise GameError("cards_not_showable", "Only an uncontested winner can show their cards.", 409)
+    winner = result["winners"][0]
+    if winner["player_id"] != actor_id:
+        raise GameError("cards_not_showable", "Only the winner can show their cards.", 403)
+    if "shown_cards" in result:
+        return state
+    if "showable_cards" not in result:
+        raise GameError("cards_not_showable", "Cards are unavailable to show for this hand.", 409)
+
+    cards = result.pop("showable_cards")
+    result["shown_cards"] = cards
+    state["last_hand_result"] = result
+    hand = state["hand"]
+    if state["hand_no"] == expected_hand and hand["street"] == "showdown":
+        hand.setdefault("revealed", []).append({"player_id": actor_id, "cards": list(cards)})
+    _bump(state)
+    return state
+
+
+def _public_last_hand_result(
+    state: Dict[str, Any], viewer_id: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    result = _latest_hand_result(state)
+    if result is None:
+        return None
+
+    viewer = result["player_results"].get(viewer_id)
+    viewer = dict(viewer) if viewer is not None else None
+    if (
+        viewer is not None
+        and state.get("status") == "playing"
+        and not state.get("paused", False)
+        and "showable_cards" in result
+        and result["winners"][0]["player_id"] == viewer_id
+    ):
+        viewer["showable_cards"] = list(result["showable_cards"])
+    public = {
+        "number": result["number"],
+        "winners": [dict(winner) for winner in result["winners"]],
+        "showdown": result["showdown"],
+        "split": result["split"],
+        "multiple_pots": result["multiple_pots"],
+        "viewer": viewer,
+    }
+    if "shown_cards" in result:
+        public["shown_cards"] = list(result["shown_cards"])
+    return public
+
+
 def public_view(state: Dict[str, Any], viewer_id: Optional[str]) -> Dict[str, Any]:
     """Return only public information and the requesting player's own hole cards."""
     hand = state.get("hand")
@@ -3411,31 +3557,9 @@ def public_view(state: Dict[str, Any], viewer_id: Optional[str]) -> Dict[str, An
         max_to_value = None
 
     showdown_rows = [dict(item) for item in hand.get("showdown", [])] if hand else []
-    hand_ranks = {
-        item["player_id"]: {
-            "rank": item.get("rank"),
-            "hand_name": item.get("hand_name") or (
-                item.get("rank", "").split(",", 1)[0] if isinstance(item.get("rank"), str) else None
-            ),
-        }
-        for item in showdown_rows
-        if item.get("player_id") and isinstance(item.get("rank"), str)
-    }
+    hand_ranks = _public_hand_ranks(showdown_rows)
     pot_winnings = dict(hand.get("pot_winnings", {})) if hand else {}
-    winners = []
-    for seat in _seats_in_order(state):
-        amount = pot_winnings.get(seat["player_id"], 0)
-        if type(amount) is not int or amount <= 0:
-            continue
-        winner = {
-            "player_id": seat["player_id"],
-            "name": seat["name"],
-            "amount": amount,
-        }
-        rank = hand_ranks.get(seat["player_id"])
-        if rank is not None:
-            winner.update(rank)
-        winners.append(winner)
+    winners = _public_winners(state, pot_winnings, hand_ranks)
 
     view = {
         "id": state["id"],
@@ -3551,6 +3675,7 @@ def public_view(state: Dict[str, Any], viewer_id: Optional[str]) -> Dict[str, An
         "showdown": showdown_rows,
         "hand_ranks": hand_ranks,
         "winners": winners,
+        "last_hand_result": _public_last_hand_result(state, viewer_id),
         "pots": list(hand.get("pots", [])) if hand else [],
         "pot_winnings": pot_winnings,
         "payouts": dict(hand.get("payouts", {})) if hand else {},

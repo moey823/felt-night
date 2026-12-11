@@ -175,6 +175,32 @@ export default async function game([one, two], sleep, roomPassword) {
       throw Error(context + ' did not leave the viewer all-in with zero chips: ' + JSON.stringify(seat));
     }
   }
+  async function assertLiveAllIns(page, expected) {
+    const badges = await ev(page, () => {
+      return [...document.querySelectorAll('#seat-grid .seat-all-in-badge')].map(badge => {
+        const seat = badge.closest('.seat-card');
+        const stack = badge.parentElement;
+        const rect = badge.getBoundingClientRect();
+        const seatRect = seat.getBoundingClientRect();
+        const textRange = document.createRange();
+        textRange.selectNodeContents(badge);
+        const style = getComputedStyle(badge);
+        return {
+          name:seat.querySelector('.seat-name').textContent,
+          visible:badge.textContent === 'ALL IN' && style.visibility === 'visible' &&
+            parseFloat(style.fontSize) >= 10 && style.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+            rect.width > 0 && rect.height > 0 && rect.left >= seatRect.left - 1 &&
+            rect.right <= seatRect.right + 1 && rect.top >= seatRect.top - 1 && rect.bottom <= seatRect.bottom + 1,
+          fits:[...textRange.getClientRects()].every(line => line.left >= rect.left - 1 && line.right <= rect.right + 1),
+          onLiveSeat:seat.classList.contains('is-all-in') && !seat.matches('.is-eliminated, .is-folded'),
+          accessible:stack.getAttribute('aria-label')?.startsWith('All in.') && !stack.querySelector('.seat-stack-amount'),
+        };
+      });
+    });
+    if (badges.length !== expected || !badges.every(badge => badge.visible && badge.fits && badge.onLiveSeat && badge.accessible)) {
+      throw Error('Expected ' + expected + ' live all-in seats with readable stack badges: ' + JSON.stringify(badges));
+    }
+  }
   async function declineFinalRebuy(expectedBuyIn, expectedStack) {
     let offerPage = null;
     for (let attempt = 0; attempt < 220 && !offerPage; attempt++) {
@@ -213,7 +239,8 @@ export default async function game([one, two], sleep, roomPassword) {
     window.setInterval(()=>{
       const board=[...document.querySelectorAll('#board-cards .playing-card')].filter(e=>e.innerText.trim()).length;
       const odds=[...document.querySelectorAll('.seat-equity:not(.is-empty)')].filter(e=>e.offsetWidth).map(e=>[e.dataset.playerId,e.innerText]);
-      const stamp=JSON.stringify([board,odds]); if(window.historyQA.at(-1)!==stamp) window.historyQA.push(stamp);
+      const allIns=[...document.querySelectorAll('.seat-card:has(.seat-all-in-badge)')].map(seat=>seat.dataset.playerId);
+      const stamp=JSON.stringify([board,odds,allIns]); if(window.historyQA.at(-1)!==stamp) window.historyQA.push(stamp);
     },75);
     });
   }
@@ -275,6 +302,16 @@ export default async function game([one, two], sleep, roomPassword) {
     await click(first,'[data-poker-action="raise_to"]');
     await wait(other,()=>{const b=document.querySelector('[data-poker-action="call"]');return b?.offsetWidth&&!b.disabled;});
     if(await ev(other,visible,'.seat-equity:not(.is-empty)')) throw Error('Odds appeared while action still pending');
+    if (attempt === 0) {
+      for (const page of pages) await assertLiveAllIns(page, 1);
+      await wait(other, visible, '.seat-card.is-all-in .seat-footer .seat-action');
+      await click(first, '#hero-seat [data-chip-display-toggle]');
+      await wait(first, () => {
+        const toggle = document.querySelector('#hero-seat [data-chip-display-toggle][aria-pressed="true"]');
+        return toggle?.querySelector('.seat-all-in-badge') && toggle.getAttribute('aria-label').includes('0.0 BB');
+      });
+      await click(first, '#hero-seat [data-chip-display-toggle]');
+    }
     const topSeatSnapshot = async p => ev(p, () => {
       const bounds = node => {
         const r = node.getBoundingClientRect();
@@ -308,6 +345,7 @@ export default async function game([one, two], sleep, roomPassword) {
     for(const p of pages) await wait(p,visible,'.seat-equity:not(.is-empty)');
     for (let index = 0; index < pages.length; index++) {
       const page = pages[index];
+      if (attempt === 0) await assertLiveAllIns(page, 2);
       await page.screenshot('top-opponent-all-in-' + (index === 0 ? 'mobile' : 'desktop'));
       const after = await ev(page, () => {
         const bounds = node => {
@@ -391,10 +429,22 @@ export default async function game([one, two], sleep, roomPassword) {
   }
   for(const p of pages) {
     await wait(p,visible,'#dismiss-results-button');
-    const info=await ev(p,()=>({history:window.historyQA.map(JSON.parse), standings:document.querySelector('#results-panel').innerText, overflow:document.documentElement.scrollWidth>innerWidth+1}));
+    const info=await ev(p,()=>({
+      history:window.historyQA.map(JSON.parse),
+      standings:document.querySelector('#results-panel').innerText,
+      awards:[...document.querySelectorAll('#results-panel .result-award')].map(node=>node.textContent.trim()),
+      overflow:document.documentElement.scrollWidth>innerWidth+1,
+    }));
     if(info.history.some(([n])=>n===1 || n===2)) throw Error('Partial flop displayed');
     for(const n of [0,3,4]) if(!info.history.some(([count,odds])=>count===n && odds.length===2 && new Set(odds.map(o=>o[0])).size===2 && odds.every(o=>o[1].includes('%')))) throw Error('Missing live all-in odds before settlement at board size '+n+' '+JSON.stringify(info.history));
-    if(/\\bchips\\b/i.test(info.standings) || !info.standings.includes('$26') || !info.standings.includes('$19.50') || !info.standings.includes('$6.50') || !info.standings.includes('Robin') || !info.standings.includes('Morgan') || info.overflow) throw Error(JSON.stringify(info));
+    for (const n of [0,3,4]) {
+      if (!info.history.some(([count,odds,allIns]) => count === n && odds.length === 2 &&
+          allIns.length === 2 && new Set(allIns).size === 2 && odds.every(([id]) => allIns.includes(id)))) {
+        throw Error('All-in badges disappeared during a live runout at board size ' + n + ': ' + JSON.stringify(info.history));
+      }
+    }
+    await assertLiveAllIns(p, 0);
+    if(/\\bchips\\b/i.test(info.standings) || !info.standings.includes('$26') || info.awards.join(',')!=='$20,$6' || !info.standings.includes('Robin') || !info.standings.includes('Morgan') || info.overflow) throw Error(JSON.stringify(info));
     await assertNoRetiredControls(p);
     await click(p,'#dismiss-results-button'); await click(p,'#reopen-results-button'); await wait(p,visible,'#dismiss-results-button');
     await click(p,'#dismiss-results-button');
@@ -476,6 +526,18 @@ export default async function game([one, two], sleep, roomPassword) {
   for(const p of pages) await assertNoRetiredControls(p);
   await declineFinalRebuy(10, 100);
   await waitForHandEnd(short,shortHand);
+
+  // A forced blind can consume the whole stack before anyone acts.
+  for (const p of pages) {await click(p,'#close-table-button'); await wait(p,visible,'#table-list');}
+  await create('Blind all in '+Date.now(),{'#starting-stack':100,'#small-blind':40,'#big-blind':100});
+  const forcedBlindDecision = await actor();
+  await assertLiveAllIns(forcedBlindDecision, 1);
+  if (!await ev(forcedBlindDecision, () =>
+    document.querySelector('.seat-card.is-all-in:not(.is-me) .seat-blind-badge')?.textContent === 'Big blind')) {
+    throw Error('The forced all-in must keep the big blind marker beside the stack badge.');
+  }
+  console.log('A forced blind that consumed the stack showed the live all-in badge.');
+
   await click(one,'#table-logout-button'); await wait(one,visible,'#login-name');
   await input(one,'#login-name','Robin'); await input(one,'#login-password','poker-test-password'); await submit(one,'#login-form');
   await wait(one,visible,'#app-panel'); await click(one,'#history-button');

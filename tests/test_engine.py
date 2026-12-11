@@ -1,4 +1,5 @@
 import copy
+import json
 import unittest
 from unittest.mock import patch
 
@@ -645,6 +646,118 @@ class EngineTests(unittest.TestCase):
                     self.assertEqual(state["hand_no"], 1)
                 engine.advance(state, now=104 + hold)
                 self.assertEqual(state["hand_no"], 2)
+
+    def test_last_hand_result_survives_zero_hold_and_reload(self):
+        state = heads_up()
+        state["config"]["uncontested_seconds"] = 0
+        self.assertIsNone(engine.public_view(state, "p1")["last_hand_result"])
+        folder = state["hand"]["to_act"]
+        winner_id = state["hand"]["big_blind_id"]
+        winner = {
+            "player_id": winner_id,
+            "name": engine._seat_by_id(state, winner_id)["name"],
+            "amount": 10,
+        }
+        engine.apply_action(state, folder, "fold", None, 1, state["turn_version"], now=104)
+        expected = {
+            "number": 1, "winners": [winner], "showdown": False,
+            "split": False, "multiple_pots": False, "viewer": None,
+        }
+        self.assertEqual(engine.public_view(state, None)["last_hand_result"], expected)
+        self.assertEqual(engine.public_view(state, winner_id)["last_hand_result"]["viewer"], {
+            "folded": False, "net": 5, "showable_cards": state["hand"]["holes"][winner_id],
+        })
+        self.assertEqual(engine.public_view(state, folder)["last_hand_result"]["viewer"],
+                         {"folded": True, "net": -5})
+
+        state = json.loads(json.dumps(state))
+        engine.advance(state, now=104)
+        self.assertEqual(state["hand_no"], 2)
+        self.assertEqual(engine.public_view(state, None)["winners"], [])
+        self.assertEqual(engine.public_view(state, "rail")["last_hand_result"], expected)
+        self.assertEqual(engine.public_view(state, folder)["last_hand_result"]["viewer"]["net"], -5)
+        engine.apply_action(state, state["hand"]["to_act"], "fold",
+                            None, 2, state["turn_version"], now=106)
+        self.assertEqual(engine.public_view(state, None)["last_hand_result"]["number"], 2)
+
+    def test_last_hand_result_preserves_a_legacy_settlement_through_pause_and_deal(self):
+        state = heads_up()
+        engine.apply_action(state, state["hand"]["to_act"], "fold",
+                            None, 1, state["turn_version"], now=104)
+        expected = engine.public_view(state, None)["last_hand_result"]
+        del state["last_hand_result"]
+        engine.pause_table(state, "p1", True, now=105)
+        engine.advance(state, now=140)
+        self.assertEqual(engine.public_view(state, None)["last_hand_result"], expected)
+        self.assertNotIn("last_hand_result", state)
+        engine.pause_table(state, "p1", False, now=142)
+        engine.advance(state, now=state["hand"]["next_hand_at"])
+        self.assertEqual(state["hand_no"], 2)
+        self.assertEqual(engine.public_view(state, None)["last_hand_result"], expected)
+
+    def test_all_in_reveal_and_abort_do_not_invent_a_last_hand_result(self):
+        state = heads_up(starting_stack=100)
+        engine.apply_action(state, state["hand"]["to_act"], "raise", 100,
+                            1, state["turn_version"], now=104)
+        engine.apply_action(state, state["hand"]["to_act"], "call", None,
+                            1, state["turn_version"], now=105)
+        self.assertTrue(state["hand"]["revealed"])
+        self.assertIsNone(engine.public_view(state, "p1")["last_hand_result"])
+        engine.end_tournament(state, "p1", now=106)
+        self.assertIsNone(engine.public_view(state, "p1")["last_hand_result"])
+
+    def test_show_cards_reveals_only_the_uncontested_winner_during_the_hold(self):
+        state = heads_up()
+        hand = state["hand"]
+        winner_id = hand["big_blind_id"]
+        folder = hand["to_act"]
+        cards = hand["holes"][winner_id]
+        engine.apply_action(state, folder, "fold", None, 1, state["turn_version"], now=104)
+
+        engine.pause_table(state, "p1", True, now=105)
+        with self.assertRaises(engine.GameError) as paused:
+            engine.show_cards(state, winner_id, 1)
+        self.assertEqual(paused.exception.code, "table_paused")
+        self.assertNotIn("showable_cards",
+                         engine.public_view(state, winner_id)["last_hand_result"]["viewer"])
+        engine.pause_table(state, "p1", False, now=150)
+        version = state["version"]
+        turn_version = state["turn_version"]
+        next_hand_at = hand["next_hand_at"]
+        engine.show_cards(state, winner_id, 1)
+        self.assertEqual(hand["next_hand_at"], next_hand_at)
+        self.assertEqual(state["turn_version"], turn_version)
+        self.assertEqual(state["version"], version + 1)
+        self.assertEqual(hand["revealed"], [{"player_id": winner_id, "cards": cards}])
+
+        rail = engine.public_view(state, None)
+        self.assertEqual(rail["last_hand_result"]["shown_cards"], cards)
+        for seat in rail["seats"]:
+            if seat["id"] == winner_id:
+                self.assertEqual(seat["cards"], cards)
+            else:
+                self.assertNotIn("cards", seat)
+        self.assertNotIn("showable_cards",
+                         engine.public_view(state, winner_id)["last_hand_result"]["viewer"])
+
+    def test_show_cards_rejects_bots_and_ended_games(self):
+        for bot in (True, False):
+            with self.subTest(bot=bot):
+                state = heads_up()
+                winner_id = state["hand"]["big_blind_id"]
+                engine._seat_by_id(state, winner_id)["is_bot"] = bot
+                engine.apply_action(state, state["hand"]["to_act"], "fold",
+                                    None, 1, state["turn_version"], now=104)
+                if not bot:
+                    engine.end_tournament(state, "p1", now=105)
+                before = copy.deepcopy(state)
+                with self.assertRaises(engine.GameError) as rejected:
+                    engine.show_cards(state, winner_id, 1)
+                self.assertEqual(rejected.exception.code,
+                                 "cards_not_showable" if bot else "table_not_playing")
+                self.assertEqual(state, before)
+                self.assertNotIn("showable_cards",
+                                 engine.public_view(state, winner_id)["last_hand_result"]["viewer"])
 
     def test_uncontested_hold_defaults_validation_and_paused_deadlines(self):
         for value in (-1, 61, True, float("nan"), float("inf"), "5"):
@@ -2374,6 +2487,18 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(winnings, {"p1": 85, "p2": 85, "p3": 0, "p4": 0, "p5": 0})
         self.assertEqual(sum(payouts.values()), 170)
 
+        hand["street"] = "river"
+        for player_id, contributed in hand["contrib"].items():
+            engine._seat_by_id(state, player_id)["stack"] = 1000 - contributed
+        engine._settle_showdown(state, now=100)
+        view = engine.public_view(state, "p5")
+        self.assertEqual(view["last_hand_result"], {
+            "number": 1, "winners": view["winners"], "showdown": True,
+            "split": True, "multiple_pots": False, "viewer": {"folded": True, "net": -32},
+        })
+        self.assertEqual({item["player_id"] for item in view["last_hand_result"]["winners"]},
+                         {"p1", "p2"})
+
     def test_showdown_event_reports_each_contested_side_pot_recipient(self):
         state = engine.create_lobby(
             "side-pot-events", "p1", "Ada",
@@ -2416,6 +2541,15 @@ class EngineTests(unittest.TestCase):
         )
         self.assertEqual(event["pot_winnings"], {"p1": 30, "p2": 20, "p3": 0})
         self.assertEqual(event["payouts"], {"p1": 30, "p2": 20, "p3": 10})
+
+        view = engine.public_view(state, "p3")
+        self.assertEqual(view["last_hand_result"], {
+            "number": 1, "winners": view["winners"], "showdown": True,
+            "split": False, "multiple_pots": True, "viewer": {"folded": False, "net": -20},
+        })
+        with self.assertRaises(engine.GameError) as rejected:
+            engine.show_cards(state, "p1", 1)
+        self.assertEqual(rejected.exception.code, "cards_not_showable")
         self.assertEqual(sum(seat["stack"] for seat in state["seats"]), 300)
 
     def test_simultaneous_equal_stack_busts_share_place_and_emit_standings(self):

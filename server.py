@@ -508,7 +508,7 @@ _DIAGNOSTIC_ROUTE_PATTERNS = (
     (r"/poker/api/tables/[a-f0-9]{32}", "/poker/api/tables/{id}"),
     (r"/poker/api/tables/[a-f0-9]{32}/rebuy/decline",
      "/poker/api/tables/{id}/rebuy/decline"),
-    (r"/poker/api/tables/[a-f0-9]{32}/(chat|reactions|last-hand|rebuy|sit-out|bots|end|join|seat|stand|start|action|leave|cancel|settings|pause)",
+    (r"/poker/api/tables/[a-f0-9]{32}/(chat|reactions|last-hand|show-cards|rebuy|sit-out|bots|end|join|seat|stand|start|action|leave|cancel|settings|pause)",
      "/poker/api/tables/{id}/{operation}"),
     (r"/poker/api/tables/[a-f0-9]{32}/bots/[0-8]",
      "/poker/api/tables/{id}/bots/{seat}"),
@@ -3306,7 +3306,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise AppError(400, "invalid_confirmation", "Confirm this table end again.")
 
             match = re.fullmatch(
-                r"/poker/api/tables/([a-f0-9]{32})/(join|seat|stand|start|action|leave|cancel|settings|bots|pause)",
+                r"/poker/api/tables/([a-f0-9]{32})/(join|seat|stand|start|action|leave|cancel|settings|bots|pause|show-cards)",
                 path,
             )
             if not match:
@@ -3398,6 +3398,13 @@ class Handler(BaseHTTPRequestHandler):
                     table_id,
                     lambda value: engine.pause_table(value, player["id"], paused, now),
                     now,
+                )
+            elif operation == "show-cards":
+                if set(body) != {"expected_hand"}:
+                    raise AppError(400, "invalid_show_cards", "Choose a completed hand.")
+                expected_hand = self._integer(body["expected_hand"], "expected_hand", 1, 1_000_000_000)
+                state = self.app.store.mutate_table(
+                    table_id, lambda value: engine.show_cards(value, player["id"], expected_hand), now,
                 )
             elif operation == "bots":
                 seat_no = self._integer(body.get("seat_no"), "seat_no", 0, 8)
