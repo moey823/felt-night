@@ -190,6 +190,19 @@ export default async function history([one, two], sleep, roomPassword) {
   assert(current.transcript.includes('Felt Night Hand #2') && current.olderDisabled === false &&
     current.nextStreetDisabled === true && current.url.endsWith('?number=2') && current.result.includes('chips net'),
   'Latest replay did not show text, an earlier hand, and street steps: ' + JSON.stringify(current));
+  const winningTiles = await evaluate(one, () => [...document.querySelectorAll('.replay-player.is-hand-winner')].map(tile => ({
+    name:tile.querySelector('.replay-player-name').textContent.replace(/ \(you\)$/, ''),
+    badge:tile.querySelector('.replay-winner-badge')?.textContent,
+    rank:tile.querySelector('.replay-player-rank')?.textContent,
+    border:getComputedStyle(tile).borderColor,
+    cards:tile.querySelectorAll('.replay-player-cards .mini-card').length,
+  })));
+  assert(winningTiles.length === showdown.winners.length && showdown.winners.every(winner =>
+    winningTiles.some(tile => tile.name === winner.name && tile.rank === winner.rank &&
+      tile.badge === (showdown.winners.length === 1 ? 'Winner' : 'Won a pot') &&
+      tile.border === 'rgb(255, 217, 121)' && tile.cards === 2)),
+  'Replay must highlight only the winning hands and identify their rank: ' + JSON.stringify(winningTiles));
+  await one.screenshot('winning-hand-replay');
   await click(one, '#last-hand-prev');
   await wait(one, () => document.querySelector('#last-hand-street')?.textContent.includes('River'));
   await click(one, '#last-hand-next');

@@ -1948,6 +1948,7 @@
     var showdownRows = Array.isArray(hand.showdown) ? hand.showdown : [];
     var rankMap = hand.hand_ranks && typeof hand.hand_ranks === "object" ? hand.hand_ranks : {};
     var winnerRows = Array.isArray(hand.winners) ? hand.winners : [];
+    var winnerIds = new Set(winnerRows.map(function (winner) { return String(winner.player_id); }));
     var handNumber = number(hand.number, 0);
     var currentResult = lastHandResult(state.tableView);
     var result = currentResult && stateReplay.tableId === state.tableView.id && currentResult.number === handNumber
@@ -2008,13 +2009,15 @@
         esc(handCardDescription(shown)) + '">' +
         shown.map(function (card) { return playingCardHTML(card, true); }).join("") + '</span></div>'
       : '';
-    var outcomeMarkup = winnerMarkup || rankMarkup || revealMarkup
+    var outcomeMarkup = winnerMarkup || revealMarkup
       ? '<section class="replay-outcome" aria-label="Hand result">' + yourResult +
         (resultKind ? '<p class="replay-result-kind">' + esc(resultKind) + '</p>' : '') +
         (winnerMarkup ? '<div class="replay-winners"><h3>Winners</h3><ul>' + winnerMarkup + '</ul></div>' : '') +
-        revealMarkup +
-        (rankMarkup ? '<div class="replay-ranks"><h3>Exposed hand ranks</h3><ul>' + rankMarkup + '</ul></div>' : '') +
-        '</section>'
+        revealMarkup + '</section>'
+      : '';
+    var rankSummary = rankMarkup
+      ? '<section class="replay-outcome replay-ranks" aria-label="Exposed hand ranks"><h3>Exposed hand ranks</h3><ul>' +
+        rankMarkup + '</ul></section>'
       : '';
     var playerMarkup = players.map(function (player) {
       var cards = cardArray(player && player.cards);
@@ -2024,11 +2027,13 @@
       var isViewer = playerId === String(state.player && state.player.id || "");
       var name = String(player && player.name || "Player") + (isViewer ? " (you)" : "");
       var rank = handRankName(showdownByPlayer[playerId] || {}, rankMap);
+      var wonPot = winnerIds.has(playerId);
       var cardMarkup = cards.length
         ? cards.map(function (card) { return playingCardHTML(card, true); }).join("")
         : '<span class="replay-cards-hidden">Cards not exposed</span>';
-      return '<article class="replay-player" role="listitem">' +
+      return '<article class="replay-player' + (wonPot ? ' is-hand-winner' : '') + '" role="listitem">' +
         '<h3 class="replay-player-name">' + esc(name) + '</h3>' +
+        (wonPot ? '<span class="replay-winner-badge">' + (winnerIds.size > 1 ? "Won a pot" : "Winner") + '</span>' : '') +
         '<span class="replay-player-stack">' + (seatNo >= 0 ? "Seat " + (seatNo + 1) : "Seated player") + '</span>' +
         (rank ? '<span class="replay-player-rank">' + esc(rank) + '</span>' : '') +
         '<div class="replay-player-cards" aria-label="' + esc(cards.length ? "Visible cards" : "No visible cards") + '">' + cardMarkup + '</div>' +
@@ -2045,7 +2050,7 @@
       '</section>' +
       '<div class="replay-players" role="list" aria-label="Players in the hand">' +
         (playerMarkup || '<p class="replay-empty">Player details are unavailable.</p>') +
-      '</div>' + transcript;
+      '</div>' + rankSummary + transcript;
     previous.disabled = index <= 0;
     next.disabled = index >= streets.length - 1;
     olderHand.disabled = !Number.isInteger(hand.previous_hand_number);
@@ -7764,16 +7769,14 @@
     }
   });
 
-  byId("table-surface").addEventListener("wheel", function (event) {
+  // Capture wheel events even over disabled betting buttons.
+  byId("table-view").addEventListener("wheel", function (event) {
     var target = event.target instanceof Element ? event.target : null;
-    var seatVisual = target && target.closest("#seat-grid .seat-card");
-    var button = target && target.closest("button");
     if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
         !Number.isFinite(event.deltaY) || event.deltaY === 0 ||
         Math.abs(event.deltaX || 0) > Math.abs(event.deltaY) ||
         document.querySelector("dialog[open], [role='dialog']:not([hidden])") ||
-        target.closest("a, textarea, select, [contenteditable='true'], input:not(#raise-amount), .chat-panel, #chat-panel, #chat-messages, .table-settings, #table-menu, .table-shell-header") ||
-        (button && !seatVisual)) return;
+        target.closest("#chat-panel, .table-menu-items, .table-settings, textarea, select, [contenteditable='true'], input:not(#raise-amount, #raise-amount-text)")) return;
     var input = byId("raise-amount");
     var view = state.tableView;
     if (!input || input.disabled || !view || !viewerCanAct(view) || state.actionPending ||
@@ -7790,7 +7793,7 @@
     input.value = String(next);
     byId("raise-amount-text").value = String(next);
     updateRaisePreview();
-  }, { passive: false });
+  }, { capture: true, passive: false });
 
   byId("action-controls").addEventListener("keydown", function (event) {
     if (event.key === "Enter" && event.target && (event.target.id === "raise-amount" || event.target.id === "raise-amount-text")) {

@@ -521,6 +521,20 @@ export default async function game([one, two], sleep, roomPassword) {
   await assertServerAllIn(short,shove.table,'Immediate all-in raise');
   if(await ev(short,()=>Boolean(document.querySelector('#allInConfirm, [data-action="confirm-all-in"]')))) throw Error('All-in confirmation UI still exists');
   await wait(bigBlind,()=>{const button=document.querySelector('#action-controls [data-poker-action="call"]');return button?.offsetWidth&&!button.disabled;});
+  const closingActions = await ev(bigBlind, () =>
+    [...document.querySelectorAll('#action-controls .action-buttons > button')].map(button => ({
+      action:button.dataset.pokerAction,
+      disabled:button.disabled,
+      highlighted:getComputedStyle(button).boxShadow.includes('inset'),
+      background:getComputedStyle(button).backgroundColor,
+    })));
+  if (closingActions.length !== 3 ||
+      closingActions.filter(button => button.highlighted && !button.disabled).map(button => button.action).join(',') !== 'fold,call' ||
+      !closingActions[2].disabled || closingActions[2].highlighted ||
+      closingActions.slice(0,2).some(button => button.background === closingActions[2].background)) {
+    throw Error('Only Fold and Call should be highlighted against the all-in: ' + JSON.stringify(closingActions));
+  }
+  await bigBlind.screenshot('all-in-call-or-fold');
   const call=await submitOnce(bigBlind,'[data-poker-action="call"]','call');
   await assertServerAllIn(bigBlind,call.table,'Immediate all-in call');
   for(const p of pages) await assertNoRetiredControls(p);

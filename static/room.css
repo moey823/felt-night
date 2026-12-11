@@ -5249,6 +5249,23 @@ body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my
   outline-offset: 2px;
   box-shadow: 0 0 0 6px rgba(192, 238, 94, .22), 0 0 22px rgba(203, 255, 109, .7) !important;
 }
+
+/* Highlight each legal button so the turn indicator also shows what can be played. */
+body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my-turn .action-buttons > .button:not(:disabled) {
+  box-shadow: inset 0 0 0 1px rgba(244, 252, 219, .65);
+}
+body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my-turn .action-buttons > .call-button:not(:disabled) {
+  color: #e6f8ca;
+  border-color: #98bd7f;
+  background: #314a30;
+}
+body.gameplay-active #app-panel #table-view #table-surface > #action-panel .action-buttons > .button:disabled {
+  color: #a3aca6 !important;
+  border-color: #37423c !important;
+  background: #202923 !important;
+  opacity: 1;
+  filter: none;
+}
 .admin-logs-panel { min-width: 0; padding: 16px; }
 .admin-logs-filters { display:flex; flex-wrap:wrap; gap:12px; align-items:end; }
 .admin-logs-filters label { display:grid; gap:6px; flex:1 1 180px; min-width:0; }
@@ -5501,6 +5518,19 @@ body.gameplay-active #app-panel #table-view #table-surface > #action-panel.is-my
 .replay-outcome :is(h3, p, ul) { margin: 0; }
 .replay-outcome h3 { font-size: 12px; }
 .replay-outcome ul { padding-left: 20px; }
+.replay-winner-line { color: #ffe5a2; }
+.replay-rank-line > strong { margin-inline-start: .4em; }
+body.gameplay-active .replay-player.is-hand-winner {
+  border-color: #ffd979;
+  background: #352e1d;
+  box-shadow: inset 0 0 0 1px rgba(255, 217, 121, .34);
+}
+.replay-player.is-hand-winner .replay-player-rank,
+.replay-winner-badge {
+  color: #ffe5a2;
+  font-weight: 800;
+}
+.replay-winner-badge { font-size: 10px; }
 .replay-your-result { color: #ffe5a2; }
 .replay-result-kind { color: #cddcce; }
 .replay-shown-cards { display: flex; align-items: center; gap: 8px; }

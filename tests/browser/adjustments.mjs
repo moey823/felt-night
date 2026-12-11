@@ -625,12 +625,18 @@ export default async function adjustments([one, two], sleep, roomPassword, {bett
         point('#board-cards .playing-card', 'board card'),
         point('#pot-display strong', 'pot amount'),
         point('#seat-grid .seat-card.is-me .seat-cards .mini-card', 'hole card'),
+        point('#fullscreen-button', 'fullscreen button in table header'),
+        point('[data-action-slot="raise"]', 'raise button'),
+        point('[data-raise-preset]', 'raise preset'),
+        point('#raise-amount', 'raise slider'),
+        point('#raise-amount-text', 'raise amount field'),
       ];
     });
-    assert(wheelTargets.length === 5 && wheelTargets.every(Boolean) &&
+    assert(wheelTargets.length === 10 && wheelTargets.every(Boolean) &&
       !wheelTargets[0].inFelt && !wheelTargets[0].inAction && wheelTargets[1].button && wheelTargets[2].inFelt &&
-      wheelTargets[3].inFelt && wheelTargets[4].inFelt,
-      'Trusted wheel probes did not hit the intended table margin, avatar button, board, pot, and hole-card elements: ' + JSON.stringify(wheelTargets));
+      wheelTargets[3].inFelt && wheelTargets[4].inFelt && !wheelTargets[5].inFelt && !wheelTargets[5].inAction &&
+      wheelTargets[6].button && wheelTargets[7].button && wheelTargets.slice(6).every(target => target.inAction),
+      'Trusted wheel probes missed table, header, or betting controls: ' + JSON.stringify(wheelTargets));
     for (const target of wheelTargets) {
       const before = await evaluate(actorPage, () => Number(document.querySelector('#raise-amount').value));
       await evaluate(actorPage, () => {
@@ -649,20 +655,6 @@ export default async function adjustments([one, two], sleep, roomPassword, {bett
       assert(after.value > before && after.value >= after.min && after.value <= after.max &&
         after.posts === 0 && !after.inputFocused && after.prevented === true,
         'Vertical wheel over ' + target.label + ' did not safely adjust the raise draft: ' + JSON.stringify({target,before,after}));
-    }
-    const controls = await evaluate(actorPage, () => [
-      '#action-panel [data-raise-preset]', '#raise-amount-text'
-    ].map(selector => {
-      const node = document.querySelector(selector), rect = node.getBoundingClientRect();
-      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-      return {selector,x,y};
-    }));
-    for (const control of controls) {
-      const before = await evaluate(actorPage, () => Number(document.querySelector('#raise-amount').value));
-      await actorPage.wheelAt(control.x, control.y, -120);
-      const after = await evaluate(actorPage, () => ({value:Number(document.querySelector('#raise-amount').value),posts:window.adjustmentActionPosts}));
-      assert(after.value === before && after.posts === 0,
-        'Wheel over an interactive betting control changed the draft: ' + JSON.stringify({control,before,after}));
     }
     await click(actorPage, '#chat-button');
     await wait(actorPage, visible, '#chat-panel:not([hidden]) #chat-messages');
